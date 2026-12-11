@@ -15,6 +15,13 @@
  */
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 
+/**
+ * A caller's protection level, from most lenient to strictest. Each one is a Tier 2 operating
+ * point (see `Tier2ClassifierConfig.levels`). Not the same scale as `RiskLevel`: a result flagged
+ * at the "low" level is flagged even by the most lenient level, so at every level.
+ */
+export type ProtectionLevel = "low" | "medium" | "high";
+
 // =============================================================================
 // Classification Types
 // =============================================================================

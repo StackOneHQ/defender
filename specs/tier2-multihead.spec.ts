@@ -346,3 +346,31 @@ describe.skipIf(!!process.env.CI)("Tier2Classifier — auto-load calibration fro
 		expect(() => createTier2Classifier({ temperatureT: Number.POSITIVE_INFINITY })).toThrow(/temperatureT/);
 	});
 });
+
+describe.skipIf(!!process.env.CI)("PromptDefense — flaggedAt on the real model", () => {
+	const levels = {
+		low: { mainThreshold: 0.94, auxThreshold: 0.3 },
+		medium: { mainThreshold: 0.88, auxThreshold: 0.325 },
+		high: { mainThreshold: 0.77, auxThreshold: 0.325 },
+	};
+	const scan = (tier2Config: Record<string, unknown>, value: unknown) =>
+		new PromptDefense({
+			blockHighRisk: true,
+			tier2Config: { onnxModelPath: multiheadPath, ...tier2Config },
+		}).defendToolResult(value, "generic_get_record");
+
+	it("flags a clear attack at every level and a benign record at none, without multihead", async () => {
+		const attack = await scan({ levels }, { body: SUPPORT_TICKET_ATTACK });
+		const benign = await scan({ levels }, { body: BENIGN });
+		expect(attack.flaggedAt).toBe("low");
+		expect(benign.flaggedAt).toBeNull();
+	}, 60000);
+
+	it("scores the main head as the single-head path does", async () => {
+		const withLevels = await scan({ levels }, { body: SUPPORT_TICKET_ATTACK, note: LMS_CONTENT });
+		const without = await scan({}, { body: SUPPORT_TICKET_ATTACK, note: LMS_CONTENT });
+		expect(withLevels.tier2RawScore).toBe(without.tier2RawScore);
+		expect(withLevels.tier2Score).toBe(without.tier2Score);
+		expect(withLevels.allowed).toBe(without.allowed);
+	}, 60000);
+});

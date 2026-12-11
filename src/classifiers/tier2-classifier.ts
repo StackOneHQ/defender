@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { normalizeForDetection, normalizeUnicode } from "../sanitizers/normalizer";
-import type { Tier2Result } from "../types";
+import type { ProtectionLevel, Tier2Result } from "../types";
 import { stripBoundaryPatterns } from "../utils/boundary";
 import { type BatchTokenStats, getDefaultModelPath, OnnxClassifier } from "./onnx-classifier";
 
@@ -101,6 +101,29 @@ export interface MultiheadConfig {
 	auxThreshold: number;
 }
 
+/** Protection levels, most lenient first: the order `flaggedAt` reports the first match in. */
+export const PROTECTION_LEVELS: readonly ProtectionLevel[] = ["low", "medium", "high"];
+
+/**
+ * `flaggedAt` reports one level and implies every stricter one, which only holds when each
+ * stricter level flags at least what the one before it does.
+ */
+function assertLevelsNest(levels: Record<ProtectionLevel, MultiheadConfig>): void {
+	for (let i = 1; i < PROTECTION_LEVELS.length; i++) {
+		const lenient = levels[PROTECTION_LEVELS[i - 1]];
+		const strict = levels[PROTECTION_LEVELS[i]];
+		if (
+			!lenient ||
+			!strict ||
+			!(strict.mainThreshold <= lenient.mainThreshold && strict.auxThreshold >= lenient.auxThreshold)
+		) {
+			throw new TypeError(
+				`Tier 2 levels must nest: "${PROTECTION_LEVELS[i]}" needs a main threshold no higher and an aux threshold no lower than "${PROTECTION_LEVELS[i - 1]}"`,
+			);
+		}
+	}
+}
+
 /**
  * Tier 2 classifier configuration
  */
@@ -121,6 +144,18 @@ export interface Tier2ClassifierConfig {
 	 * single-head models — the runtime auto-detects shape on first inference.
 	 */
 	multihead?: MultiheadConfig;
+	/**
+	 * Operating points for each protection level, most lenient ("low") to strictest ("high").
+	 * When set, every scan also reports `flaggedAt`: the most lenient level whose rule
+	 * (`main >= mainThreshold AND aux < auxThreshold`) any chunk meets. Detect-only: it never
+	 * changes the verdict, which `multihead` or `highRiskThreshold` decides. Needs a dual-head
+	 * model; on a single-head model `flaggedAt` reflects Tier 1 only.
+	 *
+	 * The levels must nest, so anything flagged at a more lenient level is also flagged at every
+	 * stricter one: each stricter level needs a main threshold no higher and an aux threshold no
+	 * lower. Presets that don't nest are rejected.
+	 */
+	levels?: Record<ProtectionLevel, MultiheadConfig>;
 	/**
 	 * Advanced: override only when shipping a custom ONNX model. The bundled
 	 * model auto-loads its fitted T from `classifier_config.json`; most
@@ -280,6 +315,7 @@ export class Tier2Classifier {
 		// dropping calibration back to T=1.
 		const definedConfig = Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined));
 		this.config = { ...merged, ...definedConfig };
+		if (this.config.levels) assertLevelsNest(this.config.levels);
 		this.onnxClassifier = new OnnxClassifier(
 			this.config.onnxModelPath,
 			this.config.temperatureT,
@@ -750,6 +786,13 @@ export class Tier2Classifier {
 	 */
 	getMultiheadConfig(): MultiheadConfig | undefined {
 		return this.config.multihead;
+	}
+
+	/**
+	 * The configured protection levels, or `undefined` when not configured.
+	 */
+	getLevels(): Record<ProtectionLevel, MultiheadConfig> | undefined {
+		return this.config.levels;
 	}
 
 	/**
