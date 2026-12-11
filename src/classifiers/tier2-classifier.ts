@@ -105,14 +105,17 @@ export interface MultiheadConfig {
 export const PROTECTION_LEVELS: readonly ProtectionLevel[] = ["low", "medium", "high"];
 
 /**
- * `flaggedAt` reports one level and implies every stricter one, which only holds when each
- * stricter level flags at least what the one before it does.
+ * Checks and copies a caller's levels. `flaggedAt` reports one level and implies every stricter
+ * one, which only holds when each stricter level flags at least what the one before it does.
  */
-function assertLevelsNest(levels: Record<ProtectionLevel, MultiheadConfig>): void {
+export function resolveLevels(
+	levels: Record<ProtectionLevel, MultiheadConfig>,
+): Record<ProtectionLevel, MultiheadConfig> {
+	const inScoreRange = (t: number) => Number.isFinite(t) && t >= 0 && t <= 1;
 	for (const level of PROTECTION_LEVELS) {
 		const preset = levels[level];
-		if (!preset || !Number.isFinite(preset.mainThreshold) || !Number.isFinite(preset.auxThreshold)) {
-			throw new TypeError(`Tier 2 levels need a finite mainThreshold and auxThreshold for "${level}"`);
+		if (!preset || !inScoreRange(preset.mainThreshold) || !inScoreRange(preset.auxThreshold)) {
+			throw new TypeError(`Tier 2 levels need a mainThreshold and auxThreshold between 0 and 1 for "${level}"`);
 		}
 	}
 	for (let i = 1; i < PROTECTION_LEVELS.length; i++) {
@@ -124,6 +127,8 @@ function assertLevelsNest(levels: Record<ProtectionLevel, MultiheadConfig>): voi
 			);
 		}
 	}
+	// A copy, so a caller changing its object later can't skip these checks.
+	return { low: { ...levels.low }, medium: { ...levels.medium }, high: { ...levels.high } };
 }
 
 /**
@@ -317,15 +322,7 @@ export class Tier2Classifier {
 		// dropping calibration back to T=1.
 		const definedConfig = Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined));
 		this.config = { ...merged, ...definedConfig };
-		if (this.config.levels) {
-			assertLevelsNest(this.config.levels);
-			// A copy, so a caller changing its object later can't skip the check.
-			this.config.levels = {
-				low: { ...this.config.levels.low },
-				medium: { ...this.config.levels.medium },
-				high: { ...this.config.levels.high },
-			};
-		}
+		if (this.config.levels) this.config.levels = resolveLevels(this.config.levels);
 		this.onnxClassifier = new OnnxClassifier(
 			this.config.onnxModelPath,
 			this.config.temperatureT,

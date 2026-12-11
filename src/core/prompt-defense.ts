@@ -8,7 +8,9 @@
 import { createPatternDetector, type PatternDetector } from "../classifiers/pattern-detector";
 import {
 	createTier2Classifier,
+	type MultiheadConfig,
 	PROTECTION_LEVELS,
+	resolveLevels,
 	type Tier2Classifier,
 	type Tier2ClassifierConfig,
 } from "../classifiers/tier2-classifier";
@@ -1391,6 +1393,9 @@ export class PromptDefense {
 	private toolResultSanitizer: ToolResultSanitizer;
 	private patternDetector: PatternDetector;
 	private tier2Classifier: Tier2Classifier | null = null;
+	// Read here rather than from the classifier, so a Tier-1-only defense still reports
+	// `flaggedAt: "low"` for a Tier 1 threat.
+	private levels: Record<ProtectionLevel, MultiheadConfig> | undefined;
 	private tier2Fields: string[] | undefined;
 	private sanitizeContent: boolean = true;
 	private annotateBoundary: boolean = false;
@@ -1526,6 +1531,7 @@ export class PromptDefense {
 		this.parseTier3PolicyOptions(options);
 
 		// Initialize Tier 2 classifier if enabled
+		if (options.tier2Config?.levels) this.levels = resolveLevels(options.tier2Config.levels);
 		if (options.enableTier2 ?? true) {
 			this.tier2Required = options.requireTier2 ?? false;
 			this.tier2Classifier = createTier2Classifier(options.tier2Config);
@@ -2528,7 +2534,7 @@ export class PromptDefense {
 		// Whether Tier 2 scored the result with both heads, which `levels` needs. Without them a
 		// level can't be ruled out, so `flaggedAt` stays unknown rather than `null`.
 		let tier2PairsScored = false;
-		const levels = this.tier2Classifier?.getLevels();
+		const levels = this.levels;
 
 		if (this.tier2Classifier) {
 			// Ensure the model/runtime is loaded before classifying. A load

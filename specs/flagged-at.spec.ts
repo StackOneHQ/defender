@@ -126,6 +126,18 @@ describe("flaggedAt", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
+	it("reports a Tier 1 threat with Tier 2 switched off, and judges no level otherwise", async () => {
+		const defense = createPromptDefense({
+			blockHighRisk: true,
+			enableTier2: false,
+			tier2Config: { levels: LEVELS },
+		});
+		const threat = await defense.defendToolResult({ description: TIER1_MATCH }, "generic_get_record");
+		const plain = await defense.defendToolResult({ description: PLAIN }, "generic_get_record");
+		expect(threat.flaggedAt).toBe("low");
+		expect(plain).not.toHaveProperty("flaggedAt");
+	});
+
 	it("counts a chunk repeated across fields once, at its level", async () => {
 		stubTier2({ [PLAIN]: [0.91, 0.31] });
 		const r = await scan({ description: PLAIN, note: PLAIN, other: SECOND });
@@ -150,6 +162,12 @@ describe("Tier 2 levels config", () => {
 		expect(() =>
 			createTier2Classifier({ levels: { ...LEVELS, medium: { mainThreshold: Number.NaN, auxThreshold: 0.3 } } }),
 		).toThrow(/for "medium"/);
+	});
+
+	it("rejects thresholds outside the score range", () => {
+		expect(() =>
+			createTier2Classifier({ levels: { ...LEVELS, low: { mainThreshold: 2, auxThreshold: -1 } } }),
+		).toThrow(/between 0 and 1 for "low"/);
 	});
 
 	it("keeps its own copy of the levels", () => {
