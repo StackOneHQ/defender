@@ -8,6 +8,9 @@
 import { createPatternDetector, type PatternDetector } from "../classifiers/pattern-detector";
 import {
 	createTier2Classifier,
+	type MultiheadConfig,
+	PROTECTION_LEVELS,
+	resolveLevels,
 	type Tier2Classifier,
 	type Tier2ClassifierConfig,
 } from "../classifiers/tier2-classifier";
@@ -18,6 +21,7 @@ import { getDefaultPredictor, type SfePredictor, sfePreprocess } from "../sfe/pr
 import type {
 	DataBoundary,
 	PromptDefenseConfig,
+	ProtectionLevel,
 	RiskLevel,
 	Tier1Result,
 	Tier3CallerContext,
@@ -135,6 +139,12 @@ export interface DefenseResult {
 	 * "blocked because main is high" from "blocked under the multi-head rule".
 	 */
 	tier2MultiheadBlocked?: boolean;
+	/**
+	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
+	 * (a counted Tier 1 threat is "low"), or `null` when Tier 2 scored it and none does. Absent
+	 * when no level could be judged, and in `tier3_only`. Independent of `allowed`.
+	 */
+	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
 	tier2SkipReason?: string;
 	/**
@@ -1373,6 +1383,7 @@ export class PromptDefense {
 	private toolResultSanitizer: ToolResultSanitizer;
 	private patternDetector: PatternDetector;
 	private tier2Classifier: Tier2Classifier | null = null;
+	private levels: Record<ProtectionLevel, MultiheadConfig> | undefined;
 	private tier2Fields: string[] | undefined;
 	private sanitizeContent: boolean = true;
 	private annotateBoundary: boolean = false;
@@ -1508,6 +1519,7 @@ export class PromptDefense {
 		this.parseTier3PolicyOptions(options);
 
 		// Initialize Tier 2 classifier if enabled
+		if (options.tier2Config?.levels) this.levels = resolveLevels(options.tier2Config.levels);
 		if (options.enableTier2 ?? true) {
 			this.tier2Required = options.requireTier2 ?? false;
 			this.tier2Classifier = createTier2Classifier(options.tier2Config);
@@ -2505,6 +2517,9 @@ export class PromptDefense {
 		const readByTier2 = new Set<string>();
 		const chunksByText = new Map<string, string[]>();
 		let tier2NonFinite = false;
+		let tier2FlaggedIndex: number | undefined;
+		let tier2PairsScored = false;
+		const levels = this.levels;
 
 		if (this.tier2Classifier) {
 			// Ensure the model/runtime is loaded before classifying. A load
@@ -2638,22 +2653,27 @@ export class PromptDefense {
 					let allScores: number[] | null = null;
 					let allPairs: Array<{ main: number; aux: number | null }> | null = null;
 					try {
-						if (multiheadCfg) {
+						// The pair call scores the main head exactly as the single-head call does.
+						if (multiheadCfg || levels) {
 							const uniquePairs = await this.tier2Classifier.classifyChunksBatchPair(
 								uniqueChunks,
 								padding,
 							);
+							const singleHead = uniquePairs.length > 0 && uniquePairs.every((p) => p.aux === null);
 							// Single-head model under a multi-head config: every aux is null.
 							// Without this guard the rule path sees no aux signal, treats no
 							// chunk as a multihead block, fires the aux-veto branch, and
 							// collapses tier2EffectiveScore to 0 — Tier 2 is silently
 							// disabled. Surface the misconfig instead.
-							if (uniquePairs.length > 0 && uniquePairs.every((p) => p.aux === null)) {
+							if (singleHead && multiheadCfg) {
 								tier2SkipReason =
 									"multihead configured but model emits single-head logits — remove `multihead` config or use a dual-head model";
+							} else if (singleHead) {
+								allScores = dedupeIndex.map((u) => uniquePairs[u].main);
 							} else {
 								allPairs = dedupeIndex.map((u) => uniquePairs[u]);
 								allScores = allPairs.map((p) => p.main);
+								tier2PairsScored = true;
 							}
 						} else {
 							const uniqueScores = await this.tier2Classifier.classifyChunksBatch(uniqueChunks, padding);
@@ -2705,6 +2725,19 @@ export class PromptDefense {
 									if (allPairs) {
 										const auxRaw = allPairs[j]?.aux;
 										sMaxAux = auxRaw === null || auxRaw === undefined ? undefined : auxRaw;
+									}
+								}
+								if (levels && allPairs) {
+									const aux = allPairs[j]?.aux;
+									if (aux !== null && aux !== undefined && Number.isFinite(aux)) {
+										const at = PROTECTION_LEVELS.findIndex(
+											(level) =>
+												safeScore >= levels[level].mainThreshold &&
+												aux < levels[level].auxThreshold,
+										);
+										if (at >= 0 && (tier2FlaggedIndex === undefined || at < tier2FlaggedIndex)) {
+											tier2FlaggedIndex = at;
+										}
 									}
 								}
 								if (multiheadCfg && allPairs) {
@@ -2848,6 +2881,20 @@ export class PromptDefense {
 			: tier2MultiheadBlocked === false
 				? false
 				: tier2EffectiveScore !== undefined && tier2EffectiveScore >= this.config.tier2.highRiskThreshold;
+
+		const tier1Flags =
+			!tier1Gated &&
+			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
+			tier1Index >= riskLevels.indexOf("high");
+		const flaggedAt: ProtectionLevel | null | undefined = !levels
+			? undefined
+			: tier1Flags
+				? PROTECTION_LEVELS[0]
+				: tier2FlaggedIndex !== undefined
+					? PROTECTION_LEVELS[tier2FlaggedIndex]
+					: tier2PairsScored
+						? null
+						: undefined;
 
 		// Tier 3 cascade escalation: when the operator opted in and Tier 2's effective score lands
 		// in the gray band, ask Tier 3 about the chunk that drove the score. Outside the band
@@ -3082,6 +3129,7 @@ export class PromptDefense {
 			...(tier1Gated ? { tier1Gated: true as const } : {}),
 			tier2AuxScore,
 			tier2MultiheadBlocked,
+			...(flaggedAt !== undefined ? { flaggedAt } : {}),
 			tier2SkipReason,
 			...(tier2Available !== undefined ? { tier2Available } : {}),
 			maxSentence,

@@ -16,7 +16,7 @@ const defense = createPromptDefense({
   annotateBoundary: false,      // Wrap sanitized strings in [UD-{id}]...[/UD-{id}] tags (default: false)
   sanitizeContent: true,        // Enable sentence cleaning (default: true); boundary annotation is separate
   defaultRiskLevel: 'low',      // Base risk before escalation (default: 'low')
-  tier2Config: {},              // Tier 2 overrides (default: the model's calibration, single-head); e.g. { multihead: { mainThreshold: 0.77, auxThreshold: 0.325 } } turns on multi-head; { onnxThreads: 1 } limits each Tier 2 session to one ONNX Runtime thread (default: one per core), which helps when several processes share a machine but slows a single call on an idle one
+  tier2Config: {},              // Tier 2 overrides (default: the model's calibration, single-head); e.g. { multihead: { mainThreshold: 0.77, auxThreshold: 0.325 } } turns on multi-head; { levels: { low, medium, high } } (three such presets, nested) adds `flaggedAt` to each result without changing the verdict; { onnxThreads: 1 } limits each Tier 2 session to one ONNX Runtime thread (default: one per core), which helps when several processes share a machine but slows a single call on an idle one
 
   // Tier 3: opt-in LLM classification. See the optional LLM review reference for full semantics.
   enableTier3: false,           // (default: false)
@@ -52,6 +52,7 @@ interface DefenseResult {
   tier1Gated?: true;                      // Tier 1 found patterns but they didn't count: tier2RawScore < 0.3 and Tier 2 read every matched text and phrase
   tier2AuxScore?: number;                 // Multi-head auxiliary score for the reported chunk
   tier2MultiheadBlocked?: boolean;        // True when the multi-head rule (main >= mainThr AND aux < auxThr) fired
+  flaggedAt?: "low" | "medium" | "high" | null; // With tier2Config.levels: the most lenient level that flags the result (a counted Tier 1 threat counts as "low"); null when Tier 2 scored it and none does. Detect-only, independent of allowed; absent when no level could be judged (Tier 2 unscored or single-head, no Tier 1 threat) and in tier3_only
   tier2SkipReason?: string;               // Reason Tier 2 was skipped (e.g. "No strings extracted")
   tier2Available?: boolean;               // false when Tier 2 is enabled but the model/runtime failed to load (Tier 1 only); absent otherwise
   maxSentence?: string;                   // The chunk selected by Tier 2 scoring (may contain multiple sentences)

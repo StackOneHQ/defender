@@ -126,6 +126,7 @@ Fine-tuned multi-head MiniLM classifier with chunked analysis:
 - Bundled model is **multi-head** (variant `jbv2-mh-grid-agpjb2pinstr-s2` since 0.9.3; it still lives in the `minilm-multihead-v5` folder so existing paths keep working). The auxiliary head scores meta-discussion and documentation phrasing. The optional multi-head rule uses this signal to reduce false positives.
 - The bundled model carries calibrated thresholds (`highRiskThreshold` 0.52 at temperature 2.41) in its `classifier_config.json`; these override library defaults when the model is loaded. Thresholds are model-specific: 0.64 was right for the previous model, not this one.
 - Multi-head mode is off by default; Tier 2 then rates a chunk high at `highRiskThreshold` (blocking also needs `blockHighRisk: true`). To turn it on, pass a preset as `tier2Config: { multihead: { mainThreshold, auxThreshold } }`: the rule flags a chunk when its main score >= `mainThreshold` and its aux score < `auxThreshold`, and the result reports `tier2AuxScore` and `tier2MultiheadBlocked`. Presets tuned for this model: High 0.77/0.325, Medium 0.88/0.325, Low 0.94/0.30. They're also in `classifier_config.json` under `multihead_presets`, but defender doesn't load them for you.
+- To learn the most lenient level at which a result would be flagged, without changing the verdict, pass all three presets as `tier2Config: { levels: { low, medium, high } }`. The result then reports `flaggedAt`: `"low"`, `"medium"`, `"high"` or `null`. Levels nest, so `"medium"` means flagged at medium and high. A counted Tier 1 threat is flagged at every level. It needs no extra inference, works with or without `multihead`, and presets that don't nest are rejected. It doesn't change `allowed`, which the configured rule decides, and it is absent when no level could be judged (Tier 2 didn't score the result with both heads and Tier 1 found nothing).
 - Adds a learned detection signal alongside pattern matching
 
 ### Benchmarks
@@ -228,6 +229,7 @@ const result = await defense.defendToolResult(toolOutput, 'gmail_get_message');
 | `tier2Available` | `false` when the enabled classifier could not load. |
 | `tier2SkipReason` | Why classification was skipped, when applicable. |
 | `coverageDegraded` | Reported incomplete analysis, when applicable. |
+| `flaggedAt` | The most lenient protection level that flags the result, or `null`. Only with `tier2Config.levels`. |
 
 ### Batch scanning and warmup
 

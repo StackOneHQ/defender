@@ -15,6 +15,9 @@
  */
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 
+/** A protection level, most lenient ("low") to strictest ("high"). Not the `RiskLevel` scale. */
+export type ProtectionLevel = "low" | "medium" | "high";
+
 // =============================================================================
 // Classification Types
 // =============================================================================

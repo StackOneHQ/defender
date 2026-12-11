@@ -61,6 +61,7 @@ export {
 } from "./sfe/preprocess";
 // Types
 export type {
+	ProtectionLevel,
 	RiskLevel,
 	Tier1Result,
 	Tier3CallerContext,
