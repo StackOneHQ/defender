@@ -104,12 +104,32 @@ describe("flaggedAt", () => {
 		expect(r.flaggedAt).toBeNull();
 	});
 
-	it("flags no level on a single-head model, and still scores it", async () => {
+	it("judges no level on a single-head model, and still scores it", async () => {
 		stubTier2({ [PLAIN]: [0.95, null] });
 		const r = await scan({ description: PLAIN });
-		expect(r.flaggedAt).toBeNull();
+		expect(r).not.toHaveProperty("flaggedAt");
 		expect(r.tier2RawScore).toBe(0.95);
 		expect(r.tier2SkipReason).toBeUndefined();
+	});
+
+	it("still reports a Tier 1 threat when Tier 2 couldn't judge a level", async () => {
+		stubTier2({ [TIER1_MATCH]: [0.4, null] });
+		const r = await scan({ description: TIER1_MATCH });
+		expect(r.flaggedAt).toBe("low");
+	});
+
+	it("judges no level when Tier 2 inference fails", async () => {
+		stubTier2({});
+		vi.spyOn(Tier2Classifier.prototype, "classifyChunksBatchPair").mockRejectedValue(new Error("onnx failed"));
+		const r = await scan({ description: PLAIN });
+		expect(r.tier2SkipReason).toMatch(/Inference error/);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("counts a chunk repeated across fields once, at its level", async () => {
+		stubTier2({ [PLAIN]: [0.91, 0.31] });
+		const r = await scan({ description: PLAIN, note: PLAIN, other: SECOND });
+		expect(r.flaggedAt).toBe("medium");
 	});
 
 	it("ignores a non-finite aux score", async () => {
@@ -122,6 +142,21 @@ describe("flaggedAt", () => {
 describe("Tier 2 levels config", () => {
 	it("accepts levels that nest", () => {
 		expect(() => createTier2Classifier({ levels: LEVELS })).not.toThrow();
+	});
+
+	it("names a missing or non-finite level", () => {
+		const { high: _high, ...missing } = LEVELS;
+		expect(() => createTier2Classifier({ levels: missing as typeof LEVELS })).toThrow(/for "high"/);
+		expect(() =>
+			createTier2Classifier({ levels: { ...LEVELS, medium: { mainThreshold: Number.NaN, auxThreshold: 0.3 } } }),
+		).toThrow(/for "medium"/);
+	});
+
+	it("keeps its own copy of the levels", () => {
+		const levels = { low: { ...LEVELS.low }, medium: { ...LEVELS.medium }, high: { ...LEVELS.high } };
+		const tier2 = createTier2Classifier({ levels });
+		levels.high.mainThreshold = 0.99;
+		expect(tier2.getLevels()?.high.mainThreshold).toBe(0.77);
 	});
 
 	it("rejects levels that don't nest", () => {

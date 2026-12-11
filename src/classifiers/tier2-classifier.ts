@@ -109,14 +109,16 @@ export const PROTECTION_LEVELS: readonly ProtectionLevel[] = ["low", "medium", "
  * stricter level flags at least what the one before it does.
  */
 function assertLevelsNest(levels: Record<ProtectionLevel, MultiheadConfig>): void {
+	for (const level of PROTECTION_LEVELS) {
+		const preset = levels[level];
+		if (!preset || !Number.isFinite(preset.mainThreshold) || !Number.isFinite(preset.auxThreshold)) {
+			throw new TypeError(`Tier 2 levels need a finite mainThreshold and auxThreshold for "${level}"`);
+		}
+	}
 	for (let i = 1; i < PROTECTION_LEVELS.length; i++) {
 		const lenient = levels[PROTECTION_LEVELS[i - 1]];
 		const strict = levels[PROTECTION_LEVELS[i]];
-		if (
-			!lenient ||
-			!strict ||
-			!(strict.mainThreshold <= lenient.mainThreshold && strict.auxThreshold >= lenient.auxThreshold)
-		) {
+		if (strict.mainThreshold > lenient.mainThreshold || strict.auxThreshold < lenient.auxThreshold) {
 			throw new TypeError(
 				`Tier 2 levels must nest: "${PROTECTION_LEVELS[i]}" needs a main threshold no higher and an aux threshold no lower than "${PROTECTION_LEVELS[i - 1]}"`,
 			);
@@ -315,7 +317,15 @@ export class Tier2Classifier {
 		// dropping calibration back to T=1.
 		const definedConfig = Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined));
 		this.config = { ...merged, ...definedConfig };
-		if (this.config.levels) assertLevelsNest(this.config.levels);
+		if (this.config.levels) {
+			assertLevelsNest(this.config.levels);
+			// A copy, so a caller changing its object later can't skip the check.
+			this.config.levels = {
+				low: { ...this.config.levels.low },
+				medium: { ...this.config.levels.medium },
+				high: { ...this.config.levels.high },
+			};
+		}
 		this.onnxClassifier = new OnnxClassifier(
 			this.config.onnxModelPath,
 			this.config.temperatureT,
