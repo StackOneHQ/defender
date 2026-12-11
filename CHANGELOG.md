@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.7](https://github.com/StackOneHQ/defender/compare/defender-v0.9.6...defender-v0.9.7) (2026-12-11)
+
+
+### Features
+
+* **ENG-3265:** report the most lenient protection level that flags a result ([#163](https://github.com/StackOneHQ/defender/issues/163)) ([030bdd3](https://github.com/StackOneHQ/defender/commit/030bdd3f6356257c0a9025009b773e7dd9c8d489))
+
 ## [0.9.6](https://github.com/StackOneHQ/defender/compare/defender-v0.9.5...defender-v0.9.6) (2026-11-18)
 
 
