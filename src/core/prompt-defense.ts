@@ -140,19 +140,9 @@ export interface DefenseResult {
 	 */
 	tier2MultiheadBlocked?: boolean;
 	/**
-	 * The most lenient protection level at which Tier 1 or Tier 2 flags this result, or `null`
-	 * when Tier 2 scored it and no level does. Present only when `tier2Config.levels` is set.
-	 * Absent when no level could be judged: Tier 2 didn't score the result with both heads (it
-	 * was unavailable, skipped every string, or the model is single-head) and Tier 1 found no
-	 * threat; and in `tier3_only` mode, which runs neither tier. Levels nest, so "medium" means
-	 * flagged at medium and high. It is independent of `allowed`, which the configured verdict
-	 * (and Tier 3) decides.
-	 *
-	 * Tier 2: a chunk is flagged at a level when `main >= mainThreshold AND aux < auxThreshold`.
-	 * Tier 1: a counted high or critical Tier 1 threat (not `tier1Gated`) is flagged at every
-	 * level, reported as "low". Detect-only: it never changes `allowed` or `riskLevel`, and Tier 3
-	 * plays no part. When Tier 2 scored only part of the result, `null` covers only that part:
-	 * read it together with `coverageDegraded`.
+	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
+	 * (a counted Tier 1 threat is "low"), or `null` when Tier 2 scored it and none does. Absent
+	 * when no level could be judged, and in `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -1393,8 +1383,6 @@ export class PromptDefense {
 	private toolResultSanitizer: ToolResultSanitizer;
 	private patternDetector: PatternDetector;
 	private tier2Classifier: Tier2Classifier | null = null;
-	// Read here rather than from the classifier, so a Tier-1-only defense still reports
-	// `flaggedAt: "low"` for a Tier 1 threat.
 	private levels: Record<ProtectionLevel, MultiheadConfig> | undefined;
 	private tier2Fields: string[] | undefined;
 	private sanitizeContent: boolean = true;
@@ -2529,10 +2517,7 @@ export class PromptDefense {
 		const readByTier2 = new Set<string>();
 		const chunksByText = new Map<string, string[]>();
 		let tier2NonFinite = false;
-		// Index into PROTECTION_LEVELS of the most lenient level any chunk is flagged at.
 		let tier2FlaggedIndex: number | undefined;
-		// Whether Tier 2 scored the result with both heads, which `levels` needs. Without them a
-		// level can't be ruled out, so `flaggedAt` stays unknown rather than `null`.
 		let tier2PairsScored = false;
 		const levels = this.levels;
 
@@ -2668,8 +2653,7 @@ export class PromptDefense {
 					let allScores: number[] | null = null;
 					let allPairs: Array<{ main: number; aux: number | null }> | null = null;
 					try {
-						// `levels` needs the aux head too. The pair call scores the main head exactly as
-						// the single-head call does, so a caller without `multihead` keeps its verdict.
+						// The pair call scores the main head exactly as the single-head call does.
 						if (multiheadCfg || levels) {
 							const uniquePairs = await this.tier2Classifier.classifyChunksBatchPair(
 								uniqueChunks,
@@ -2685,7 +2669,6 @@ export class PromptDefense {
 								tier2SkipReason =
 									"multihead configured but model emits single-head logits — remove `multihead` config or use a dual-head model";
 							} else if (singleHead) {
-								// `levels` alone on a single-head model: score as usual; no level can be judged.
 								allScores = dedupeIndex.map((u) => uniquePairs[u].main);
 							} else {
 								allPairs = dedupeIndex.map((u) => uniquePairs[u]);
@@ -2899,7 +2882,6 @@ export class PromptDefense {
 				? false
 				: tier2EffectiveScore !== undefined && tier2EffectiveScore >= this.config.tier2.highRiskThreshold;
 
-		// Tier 1 counts the same at every level: the gate above doesn't depend on one.
 		const tier1Flags =
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&

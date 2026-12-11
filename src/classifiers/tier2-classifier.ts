@@ -101,13 +101,9 @@ export interface MultiheadConfig {
 	auxThreshold: number;
 }
 
-/** Protection levels, most lenient first: the order `flaggedAt` reports the first match in. */
 export const PROTECTION_LEVELS: readonly ProtectionLevel[] = ["low", "medium", "high"];
 
-/**
- * Checks and copies a caller's levels. `flaggedAt` reports one level and implies every stricter
- * one, which only holds when each stricter level flags at least what the one before it does.
- */
+/** Validates that the levels nest, so a level flagged implies every stricter one, and copies them. */
 export function resolveLevels(
 	levels: Record<ProtectionLevel, MultiheadConfig>,
 ): Record<ProtectionLevel, MultiheadConfig> {
@@ -127,7 +123,6 @@ export function resolveLevels(
 			);
 		}
 	}
-	// A copy, so a caller changing its object later can't skip these checks.
 	return { low: { ...levels.low }, medium: { ...levels.medium }, high: { ...levels.high } };
 }
 
@@ -152,15 +147,8 @@ export interface Tier2ClassifierConfig {
 	 */
 	multihead?: MultiheadConfig;
 	/**
-	 * Operating points for each protection level, most lenient ("low") to strictest ("high").
-	 * When set, every scan also reports `flaggedAt`: the most lenient level whose rule
-	 * (`main >= mainThreshold AND aux < auxThreshold`) any chunk meets. Detect-only: it never
-	 * changes the verdict, which `multihead` or `highRiskThreshold` decides. Needs a dual-head
-	 * model; on a single-head model `flaggedAt` reflects Tier 1 only.
-	 *
-	 * The levels must nest, so anything flagged at a more lenient level is also flagged at every
-	 * stricter one: each stricter level needs a main threshold no higher and an aux threshold no
-	 * lower. Presets that don't nest are rejected.
+	 * Multi-head operating points per protection level, most lenient ("low") to strictest ("high").
+	 * When set, each scan reports `flaggedAt` without changing the verdict. The levels must nest.
 	 */
 	levels?: Record<ProtectionLevel, MultiheadConfig>;
 	/**
@@ -795,9 +783,6 @@ export class Tier2Classifier {
 		return this.config.multihead;
 	}
 
-	/**
-	 * The configured protection levels, or `undefined` when not configured.
-	 */
 	getLevels(): Record<ProtectionLevel, MultiheadConfig> | undefined {
 		return this.config.levels;
 	}
