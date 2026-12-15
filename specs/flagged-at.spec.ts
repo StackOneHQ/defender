@@ -251,6 +251,66 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
+	const hidden = Object.defineProperty({}, "text", { value: PLAIN, enumerable: false });
+	it.each([
+		["a Map", new Map([["a", PLAIN]])],
+		["a Set", new Set([PLAIN])],
+		["a Buffer", Buffer.from(PLAIN)],
+		["a Uint8Array", new TextEncoder().encode(PLAIN)],
+		["an Error", new Error(PLAIN)],
+		["a prototype property", Object.create({ text: PLAIN })],
+		["a non-enumerable property", hidden],
+		["a symbol-keyed property", { [Symbol("text")]: PLAIN }],
+	])("is absent when the text is in %s", async (_, value) => {
+		stubTier2({});
+		const r = await scan({ body: value });
+		expect(r.tier2SkipReason).toBe("No strings extracted from tool result");
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is absent when the size limit cut Tier 1 traversal", async () => {
+		stubTier2({});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			config: { traversal: { maxDepth: 10, maxSize: 16 } },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }, "generic_get_record");
+		expect(r.coverageDegraded).toBe(true);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is absent when Tier 1 analysed only part of a field", async () => {
+		stubTier2({});
+		const r = await scan({ ["k".repeat(60_000)]: 1 });
+		expect(r.tier2SkipReason).toBe("No strings extracted from tool result");
+		expect(r.coverageDegraded).toBe(true);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is absent when one string scores clean and another fails", async () => {
+		stubPreps({ [SECOND]: TOKEN_ERROR });
+		const r = await scan({ description: PLAIN, note: SECOND });
+		expect(r.tier2RawScore).toBe(0.01);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("reports the level a scored string flags at when another fails", async () => {
+		stubPreps({ [SECOND]: TOKEN_ERROR });
+		stubTier2Scores({ [PLAIN]: [0.91, 0.31] });
+		const r = await scan({ description: PLAIN, note: SECOND });
+		expect(r.flaggedAt).toBe("medium");
+	});
+
+	it("is absent when a string scores clean and the payload passes the depth limit", async () => {
+		stubTier2({});
+		let deep: unknown = SECOND;
+		for (let i = 0; i < 150; i++) deep = { child: deep };
+		const r = await scan({ description: PLAIN, deep });
+		expect(r.tier2RawScore).toBe(0.01);
+		expect(r.truncatedAtDepth).toBe(true);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
 	it("reports the scored strings when others are skipped", async () => {
 		stubPreps({ [SECOND]: BELOW_MIN });
 		stubTier2Scores({ [PLAIN]: [0.91, 0.31] });

@@ -141,9 +141,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"), or `null` when none does, including when there was no text
-	 * to score. With `coverageDegraded`, `null` means nothing flagged in what was scored. Absent when
-	 * no level could be judged, and in `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"). `null` only when every string was scored or too short to score
+	 * and nothing was dropped or unreadable before Tier 2. Otherwise absent unless something flagged, and
+	 * always absent in `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -245,12 +245,27 @@ export interface DefenseResult {
 	};
 }
 
+/** True for values extractStrings can't fully read: not a primitive, array, or plain object with only enumerable string keys. */
+function isUnreadable(value: unknown): boolean {
+	if (typeof value === "function" || typeof value === "symbol") return true;
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return true;
+	return Reflect.ownKeys(value).length !== Object.keys(value).length;
+}
+
 /**
  * Recursively extract all string values from an object.
  * When `fields` is provided, only strings under matching field keys are collected;
  * the traversal still descends into non-matching keys to find matching ones deeper.
+ * Sets `unreadFlag.hit` when it meets a value it can't fully read (see isUnreadable).
  */
-function extractStrings(obj: unknown, fields: string[] | undefined, depthFlag: { hit: boolean }): string[] {
+function extractStrings(
+	obj: unknown,
+	fields: string[] | undefined,
+	depthFlag: { hit: boolean },
+	unreadFlag: { hit: boolean },
+): string[] {
 	const strings: string[] = [];
 
 	function collectAll(value: unknown, depth: number): void {
@@ -258,6 +273,7 @@ function extractStrings(obj: unknown, fields: string[] | undefined, depthFlag: {
 			depthFlag.hit = true;
 			return;
 		}
+		if (isUnreadable(value)) unreadFlag.hit = true;
 		if (typeof value === "string") {
 			strings.push(value);
 		} else if (Array.isArray(value)) {
@@ -286,6 +302,7 @@ function extractStrings(obj: unknown, fields: string[] | undefined, depthFlag: {
 			depthFlag.hit = true;
 			return;
 		}
+		if (isUnreadable(value)) unreadFlag.hit = true;
 		if (Array.isArray(value)) {
 			for (const item of value) traverse(item, depth + 1);
 		} else if (value && typeof value === "object") {
@@ -2522,6 +2539,9 @@ export class PromptDefense {
 		let tier2PairsScored = false;
 		// Tier 2 ran but had no text to score, so nothing flags at any level.
 		let tier2NothingToScore = false;
+		// A string's prepareChunks failed, so its text went unscored.
+		let tier2SkipFailed = false;
+		const unreadFlag = { hit: false };
 		const levels = this.levels;
 
 		if (this.tier2Classifier) {
@@ -2557,7 +2577,9 @@ export class PromptDefense {
 				try {
 					// extractStrings walks non-plain objects too (unlike sanitize), so a throwing
 					// getter can surface here even when Tier 1 passed. Un-analyzable → payloadError.
-					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag).filter((s) => s.length > 0);
+					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag).filter(
+						(s) => s.length > 0,
+					);
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;
@@ -2611,11 +2633,10 @@ export class PromptDefense {
 				const allChunks: string[] = [];
 				const stringRanges: Array<{ start: number; end: number }> = [];
 				const skipReasons = new Set<string>();
-				let skipFailed = false;
 				for (const prep of preps) {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
-						if (prep.failed) skipFailed = true;
+						if (prep.failed) tier2SkipFailed = true;
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2624,7 +2645,7 @@ export class PromptDefense {
 				}
 
 				if (allChunks.length === 0) {
-					tier2NothingToScore = !skipFailed;
+					tier2NothingToScore = true;
 					const reasons = Array.from(skipReasons);
 					tier2SkipReason =
 						reasons.length === 0
@@ -2893,9 +2914,11 @@ export class PromptDefense {
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
 			tier1Index >= riskLevels.indexOf("high");
-		// Text dropped before Tier 2 (depth, size, SFE) wasn't scored, so no level can be judged from it.
-		const nothingDropped =
+		// Text dropped, unreadable or failed before Tier 2 scored it, so `null` can't claim nothing flags.
+		const nothingUnscored =
+			!tier2SkipFailed &&
 			!depthFlag.hit &&
+			!unreadFlag.hit &&
 			fieldsDropped.length === 0 &&
 			sanitized.metadata.analysisTruncated !== true &&
 			!sanitized.metadata.sizeMetrics.depthLimitHit &&
@@ -2906,7 +2929,7 @@ export class PromptDefense {
 				? PROTECTION_LEVELS[0]
 				: tier2FlaggedIndex !== undefined
 					? PROTECTION_LEVELS[tier2FlaggedIndex]
-					: tier2PairsScored || (tier2NothingToScore && nothingDropped)
+					: (tier2PairsScored || tier2NothingToScore) && nothingUnscored
 						? null
 						: undefined;
 
