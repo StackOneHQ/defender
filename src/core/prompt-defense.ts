@@ -141,9 +141,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"). `null` only when every string was scored or too short to score
-	 * and nothing was dropped or unreadable before Tier 2. Otherwise absent unless something flagged, and
-	 * always absent in `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"). `null` only when every string was scored, too short or dropped
+	 * by SFE, and nothing was cut or unreadable before Tier 2. Otherwise absent unless something flagged,
+	 * and always absent in `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -252,6 +252,18 @@ function isUnreadable(value: unknown): boolean {
 	const proto = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) return true;
 	return Reflect.ownKeys(value).length !== Object.keys(value).length;
+}
+
+/** Whether any value in `obj` is one Tier 2 can't fully read (see isUnreadable), within the depth limit. */
+function containsUnreadable(obj: unknown): boolean {
+	const walk = (value: unknown, depth: number): boolean => {
+		if (depth > MAX_TRAVERSAL_DEPTH) return false;
+		if (isUnreadable(value)) return true;
+		if (Array.isArray(value)) return value.some((item) => walk(item, depth + 1));
+		if (value && typeof value === "object") return Object.values(value).some((v) => walk(v, depth + 1));
+		return false;
+	};
+	return walk(obj, 0);
 }
 
 /**
@@ -2580,6 +2592,8 @@ export class PromptDefense {
 					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag).filter(
 						(s) => s.length > 0,
 					);
+					// SFE rebuilds what it keeps as plain objects, so judge readability on the original.
+					if (sfeFilteredValue !== value && !unreadFlag.hit) unreadFlag.hit = containsUnreadable(value);
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;
@@ -2914,12 +2928,12 @@ export class PromptDefense {
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
 			tier1Index >= riskLevels.indexOf("high");
-		// Text dropped, unreadable or failed before Tier 2 scored it, so `null` can't claim nothing flags.
+		// Text cut, unreadable or failed before Tier 2 scored it, so `null` can't claim nothing flags.
+		// SFE drops are a judgement that a field isn't user text, like a too-short skip, not a loss.
 		const nothingUnscored =
 			!tier2SkipFailed &&
 			!depthFlag.hit &&
 			!unreadFlag.hit &&
-			fieldsDropped.length === 0 &&
 			sanitized.metadata.analysisTruncated !== true &&
 			!sanitized.metadata.sizeMetrics.depthLimitHit &&
 			!sanitized.metadata.sizeMetrics.sizeLimitHit;

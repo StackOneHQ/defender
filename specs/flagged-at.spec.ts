@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { FastText } from "fasttext.wasm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OnnxClassifier } from "../src/classifiers/onnx-classifier";
 import { createTier2Classifier, Tier2Classifier } from "../src/classifiers/tier2-classifier";
 import { createPromptDefense } from "../src/core/prompt-defense";
+import { getDefaultSfeModelPath, type SfePredictor } from "../src/sfe/preprocess";
 
 // Model-free: Tier 2 is stubbed, so these run in CI.
 const LEVELS = {
@@ -238,7 +241,7 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
-	it("is absent when SFE dropped every field before Tier 2", async () => {
+	it("is null when SFE dropped every field as not user text", async () => {
 		stubTier2({});
 		const drop = async () => ({ label: "drop" as const, prob: 1 });
 		const r = await createPromptDefense({
@@ -248,7 +251,64 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		}).defendToolResult({ reference: "INV-2024-0042" }, "generic_get_record");
 		expect(r.fieldsDropped).toEqual(["reference"]);
 		expect(r.tier2SkipReason).toBe("No strings extracted from tool result");
+		expect(r.flaggedAt).toBeNull();
+	});
+
+	it("is null when SFE dropped an identifier next to clean text Tier 2 scored", async () => {
+		stubTier2({ [PLAIN]: [0.05, 0.9] });
+		const predict = async (text: string) => ({
+			label: (text.endsWith(" id") ? "drop" : "keep") as "drop" | "keep",
+			prob: 1,
+		});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			useSfe: { predictor: { predict, predictBatch: (texts) => Promise.all(texts.map(predict)) } },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ bases: [{ id: "appAbCdEfGhIjKlMn", name: PLAIN }] }, "generic_list_bases");
+		expect(r.fieldsDropped.length).toBeGreaterThan(0);
+		expect(r.flaggedAt).toBeNull();
+	});
+
+	it.each([
+		["a Map", new Map([["note", PLAIN]])],
+		["a Buffer", Buffer.from(PLAIN)],
+	])("is absent when SFE dropped an identifier next to %s it can't read", async (_, held) => {
+		stubTier2({ [PLAIN]: [0.05, 0.9] });
+		const predict = async (text: string) => ({
+			label: (text.endsWith(" id") ? "drop" : "keep") as "drop" | "keep",
+			prob: 1,
+		});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			useSfe: { predictor: { predict, predictBatch: (texts) => Promise.all(texts.map(predict)) } },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ id: "abc123", held }, "generic_get_record");
+		expect(r.fieldsDropped).toEqual(["id"]);
 		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is null for a typical list of records under the bundled SFE model", async () => {
+		const ft = await FastText.create();
+		ft.loadModel(new Uint8Array(readFileSync(getDefaultSfeModelPath())));
+		const predict = async (text: string) => {
+			const [label, prob] = ft.predict(text, 1, 0).entries().next().value as [string, number];
+			return { label: label.replace("__label__", "") as "drop" | "pass", prob };
+		};
+		const predictor: SfePredictor = { predict, predictBatch: (texts) => Promise.all(texts.map(predict)) };
+		stubTier2({});
+		const record = (n: number) => ({
+			id: `rec8f2a91c3d4e5f${n}`,
+			createdTime: "2026-12-15T15:24:01.000Z",
+			url: `https://example.com/records/rec8f2a91c3d4e5f${n}`,
+			fields: { Name: `Quarterly planning ${n}`, Notes: PLAIN, Status: "In progress" },
+		});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			useSfe: { predictor },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ records: [record(1), record(2)], offset: "itrA1b2C3d4E5f6" }, "generic_list_records");
+		expect(r.fieldsDropped.length).toBeGreaterThan(0);
+		expect(r.flaggedAt).toBeNull();
 	});
 
 	const hidden = Object.defineProperty({}, "text", { value: PLAIN, enumerable: false });
