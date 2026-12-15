@@ -289,15 +289,19 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, dep
 	if (obj !== null && typeof obj === "object") {
 		const dropped = drops.get(obj);
 		const out: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-			// Skip prototype-pollution-adjacent keys before copying to `{}`.
-			// Mirrors the main sanitizer's DANGEROUS_KEYS treatment.
-			if (DANGEROUS_KEYS.has(k)) continue;
-			out[k] = dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, depth + 1);
-		}
+		for (const [k, v] of Object.entries(obj as Record<string, unknown>))
+			setOwn(out, k, dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, depth + 1));
 		return out as unknown as T;
 	}
 	return obj;
+}
+
+// Defines `key` as an own data property, so a key such as `__proto__` keeps its text without
+// touching the prototype. The filtered copy only feeds Tier 2, which must see what it would unfiltered.
+function setOwn(out: Record<string, unknown>, key: string, value: unknown): void {
+	if (DANGEROUS_KEYS.has(key))
+		Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+	else out[key] = value;
 }
 
 // After filtering leaves to undefined, compact: remove undefined values from
@@ -316,8 +320,7 @@ function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, depth = 0): T 
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
 			if (v === undefined) continue;
-			if (DANGEROUS_KEYS.has(k)) continue;
-			out[k] = compactUndefined(v, depthFlag, depth + 1);
+			setOwn(out, k, compactUndefined(v, depthFlag, depth + 1));
 		}
 		return out as unknown as T;
 	}

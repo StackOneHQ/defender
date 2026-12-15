@@ -311,6 +311,25 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r.flaggedAt).toBeNull();
 	});
 
+	it.each(["__proto__", "constructor", "prototype"])(
+		"still scores text under %s when SFE dropped a field next to it",
+		async (key) => {
+			stubTier2({ [PLAIN]: [0.95, 0.1] });
+			const predict = async (text: string) => ({
+				label: (text.endsWith(" id") ? "drop" : "keep") as "drop" | "keep",
+				prob: 1,
+			});
+			const value = JSON.parse(`{"id":"abc123",${JSON.stringify(key)}:${JSON.stringify(PLAIN)}}`);
+			const r = await createPromptDefense({
+				blockHighRisk: true,
+				useSfe: { predictor: { predict, predictBatch: (texts) => Promise.all(texts.map(predict)) } },
+				tier2Config: { levels: LEVELS },
+			}).defendToolResult(value, "generic_get_record");
+			expect(r.fieldsDropped).toEqual(["id"]);
+			expect(r.flaggedAt).toBe("low");
+		},
+	);
+
 	const hidden = Object.defineProperty({}, "text", { value: PLAIN, enumerable: false });
 	it.each([
 		["a Map", new Map([["a", PLAIN]])],
