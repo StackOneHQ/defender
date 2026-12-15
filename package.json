@@ -29,7 +29,7 @@
         "./package.json": "./package.json"
     },
     "scripts": {
-        "clean": "rimraf dist",
+        "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
         "prebuild": "pnpm clean",
         "build": "tsc --noEmit --project tsconfig.json && tsdown --env.NODE_ENV=production --minify && pnpm copy-models",
         "prebuild:dev": "pnpm clean",
@@ -81,7 +81,6 @@
         "@huggingface/transformers": "3.8.1",
         "fasttext.wasm": "^1.0.1",
         "onnxruntime-node": "1.21.0",
-        "rimraf": "^6.1.3",
         "tsdown": "^0.21.0-beta.2",
         "typescript": "7.0.2",
         "vitest": "^5.0.5"
