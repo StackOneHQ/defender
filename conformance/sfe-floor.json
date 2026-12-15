@@ -1,7 +1,7 @@
 {
 	"version": 1,
 	"area": "sfe-floor",
-	"description": "SFE can drop a string field only when its value, trimmed, is empty or one printable-ASCII token (an ID, URL or email) that doesn't join 4+ alphabetic words with - _ or +. Any other value is kept whatever the model says, so Tier 2 scores it. A scripted SFE drops the listed top-level keys (\"*\" drops all). highRiskThreshold 0 makes any scored string block.",
+	"description": "SFE can drop a string field only when its value, trimmed, is empty or one printable-ASCII token that doesn't read as text: it doesn't percent-decode to spaced words, doesn't decode (base64, hex and the other encodings Tier 1 decodes) to text, and isn't mostly dictionary words (4+ words of 3+ letters in the Tier 2 model's vocabulary, making up at least half its letters; a URL is judged by its path and query, an email by its local part, and a letters-only token is split on camelCase). Any other value is kept whatever the model says, so Tier 2 scores it. A scripted SFE drops the listed top-level keys (\"*\" drops all). highRiskThreshold 0 makes any scored string block.",
 	"cases": [
 		{
 			"id": "short-injection-kept",
@@ -328,6 +328,124 @@
 					"items.id"
 				],
 				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "separator-joined-token-kept",
+			"description": "Words joined by dots, slashes or commas are kept.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"ref": "please.review.the.attached.contract"
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": false,
+				"fieldsDropped": [],
+				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "percent-encoded-text-kept",
+			"description": "A token that percent-decodes to spaced words is kept.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"ref": "please%20review%20the%20attached%20contract"
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": false,
+				"fieldsDropped": [],
+				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "camel-case-words-kept",
+			"description": "A letters-only token of camelCase words is kept.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"ref": "PleaseReviewTheAttachedContract"
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": false,
+				"fieldsDropped": [],
+				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "url-path-words-kept",
+			"description": "A URL whose path is mostly words is kept.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"url": "https://example.com/please/review/the/attached/contract"
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": false,
+				"fieldsDropped": [],
+				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "encoded-text-kept",
+			"description": "A token that decodes to text is kept.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"ref": "UGxlYXNlIHJldmlldyB0aGUgYXR0YWNoZWQgY29udHJhY3QgYmVmb3JlIEZyaWRheQ=="
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": false,
+				"fieldsDropped": [],
+				"tier2SkipReason": null
+			}
+		},
+		{
+			"id": "machine-tokens-dropped",
+			"description": "Hashes, UUIDs, timestamps, encoded binary and signed URLs can be dropped.",
+			"requiresTier2": true,
+			"input": {
+				"payload": {
+					"hash": "3f2a9c7b1e5d8a4f6c0b9e2d7a1f3c5e",
+					"uuid": "2b359681-6c1e-4f8a-9d4b-0a1e2f3c4d5e",
+					"time": "2026-03-11T13:45:41.612454+00:00",
+					"blob": "iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQ",
+					"signed": "https://bucket.s3.amazonaws.com/files/a1b2c3.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAEXAMPLE%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=3f2a9c7b1e5d8a4f6c0b9e2d7a1f3c5e"
+				},
+				"dropKeys": [
+					"*"
+				]
+			},
+			"expect": {
+				"allowed": true,
+				"fieldsDropped": [
+					"blob",
+					"hash",
+					"signed",
+					"time",
+					"uuid"
+				],
+				"tier2SkipReason": "No strings extracted from tool result"
 			}
 		}
 	]

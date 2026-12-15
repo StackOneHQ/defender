@@ -20,7 +20,11 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getDefaultModelPath } from "../classifiers/onnx-classifier";
+import { wordPieceVocab } from "../classifiers/tier2-classifier";
 import { DANGEROUS_KEYS, MAX_TRAVERSAL_DEPTH } from "../config";
+import { isUnreadable } from "../core/unreadable";
+import { decodeAllLevels } from "../sanitizers/encoding-detector";
 import { assertNotLfsPointer } from "../utils/lfs";
 
 /** Predicate returned by the FastText classifier for each field. */
@@ -255,26 +259,91 @@ function fieldToText(f: Field): string {
 const ASCII_TOKEN_RE = /^[\x21-\x7e]+$/;
 
 // The model never sees values, so they can't hide a field. A dropped field stays dropped only
-// when its value can't carry an instruction: empty, or one URL, ID or other machine token. A
-// token that joins 4+ words with - _ or + ("Ignore-all-previous-instructions") is kept. Dots
-// don't count: they join hostname, email and path parts. Words are counted in the first 10,000
-// characters, as much as Tier 2 would score.
+// when its value can't carry an instruction: empty, or one URL, ID or other machine token that
+// doesn't read as text (see readsAsWords). Words are counted in the first 10,000 characters, as
+// much as Tier 2 would score.
 function canDrop(value: unknown): boolean {
 	if (typeof value !== "string") return true;
 	const t = value.trim();
 	if (t === "") return true;
 	if (!ASCII_TOKEN_RE.test(t)) return false;
-	return (
-		t
-			.slice(0, 10_000)
-			.split(/[-_+]+/)
-			.filter((w) => /^[A-Za-z]{2,}$/.test(w)).length < 4
-	);
+	return !readsAsWords(t.slice(0, 10_000));
+}
+
+// A token that still reads as text, so Tier 2 should score it rather than SFE drop it: it decodes
+// to spaced words, or is mostly dictionary words (see wordy). A URL is judged by its path and
+// query, an email by what comes before the @, and a letters-only token is split on camelCase.
+function readsAsWords(token: string): boolean {
+	if (/\s/.test(percentDecoded(token))) return true;
+	if (decodesToText(token)) return true;
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) {
+		const url = parsedUrl(token);
+		return url !== null && (wordy(percentDecoded(url.pathname)) || wordy(percentDecoded(url.search)));
+	}
+	const at = token.indexOf("@");
+	if (at > 0 && token.indexOf("@", at + 1) === -1) return wordy(percentDecoded(token.slice(0, at)));
+	return readsAsText(token);
+}
+
+// Base64, hex and the other encodings Tier 1 and Tier 2 decode: text inside is still text.
+function decodesToText(token: string): boolean {
+	if (token.length < 16 || !/^[A-Za-z0-9+/=_-]+$/.test(token)) return false;
+	const { text, levels } = decodeAllLevels(token);
+	return levels > 0 && text !== token && readsAsText(text);
+}
+
+/**
+ * Whether a string can carry an instruction for Tier 2 to judge: CJK text, spaced text that is at
+ * least a third natural words, or one token made mostly of dictionary words. IDs, hashes, base64
+ * (wrapped or not), binary read as text and signed URLs are not.
+ */
+export function readsAsText(value: string): boolean {
+	const text = percentDecoded(value).trim();
+	if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8,}/.test(text)) return true;
+	const tokens = text.split(/\s+/);
+	if (tokens.length > 1) {
+		const words = tokens.filter((t) => /^\p{L}{2,}[\p{P}]*$/u.test(t)).length;
+		return words >= 4 && words * 3 >= tokens.length;
+	}
+	return wordy(/^[A-Za-z]+$/.test(text) ? text.replace(/([a-z])([A-Z])/g, "$1 $2") : text);
+}
+
+// 4+ dictionary words of 3+ letters that make up at least half its letters. Joined prose is about
+// 0.8 and up, random tokens about 0.1. Without the model's vocabulary, any run of 3+ letters counts.
+function wordy(text: string): boolean {
+	const vocab = wordPieceVocab(getDefaultModelPath());
+	let letters = 0;
+	let wordLetters = 0;
+	let words = 0;
+	for (const run of text.split(/[^A-Za-z]+/)) {
+		letters += run.length;
+		if (run.length >= 3 && (!vocab || vocab.has(run.toLowerCase()))) {
+			words++;
+			wordLetters += run.length;
+		}
+	}
+	return words >= 4 && wordLetters * 2 >= letters;
+}
+
+function percentDecoded(text: string): string {
+	try {
+		return decodeURIComponent(text);
+	} catch {
+		return text;
+	}
+}
+
+function parsedUrl(text: string): URL | null {
+	try {
+		return new URL(text);
+	} catch {
+		return null;
+	}
 }
 
 type DropMap = Map<object, Set<string | number>>;
 
-function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, depth = 0): T {
+function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, keepKeys: boolean, depth = 0): T {
 	if (depth > MAX_TRAVERSAL_DEPTH) {
 		depthFlag.hit = true;
 		return obj;
@@ -283,44 +352,52 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, dep
 		const dropped = drops.get(obj);
 		const out = new Array(obj.length);
 		for (let i = 0; i < obj.length; i++)
-			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, depth + 1);
+			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, keepKeys, depth + 1);
 		return out as unknown as T;
 	}
+	if (isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const dropped = drops.get(obj);
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>))
-			setOwn(out, k, dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, depth + 1));
+			setKey(
+				out,
+				k,
+				dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, keepKeys, depth + 1),
+				keepKeys,
+			);
 		return out as unknown as T;
 	}
 	return obj;
 }
 
-// Defines `key` as an own data property, so a key such as `__proto__` keeps its text without
-// touching the prototype. The filtered copy only feeds Tier 2, which must see what it would unfiltered.
-function setOwn(out: Record<string, unknown>, key: string, value: unknown): void {
-	if (DANGEROUS_KEYS.has(key))
-		Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
-	else out[key] = value;
+// Copies a field into a rebuilt object. `__proto__`, `constructor` and `prototype` are skipped,
+// unless `keepKeys` asks for them as own data properties, which touch no prototype.
+function setKey(out: Record<string, unknown>, key: string, value: unknown, keepKeys: boolean): void {
+	if (!DANGEROUS_KEYS.has(key)) out[key] = value;
+	else if (keepKeys) Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 // After filtering leaves to undefined, compact: remove undefined values from
 // objects, and filter undefined from arrays. Keeps the returned structure
 // clean for downstream classification and for the LLM-facing `sanitized` output.
-function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, depth = 0): T {
+function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, keepKeys: boolean, depth = 0): T {
 	if (depth > MAX_TRAVERSAL_DEPTH) {
 		depthFlag.hit = true;
 		return obj;
 	}
 	if (Array.isArray(obj)) {
-		const filtered = obj.filter((x) => x !== undefined).map((x) => compactUndefined(x, depthFlag, depth + 1));
+		const filtered = obj
+			.filter((x) => x !== undefined)
+			.map((x) => compactUndefined(x, depthFlag, keepKeys, depth + 1));
 		return filtered as unknown as T;
 	}
+	if (isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
 			if (v === undefined) continue;
-			setOwn(out, k, compactUndefined(v, depthFlag, depth + 1));
+			setKey(out, k, compactUndefined(v, depthFlag, keepKeys, depth + 1), keepKeys);
 		}
 		return out as unknown as T;
 	}
@@ -332,6 +409,11 @@ export interface SfePreprocessOptions {
 	predictor?: SfePredictor;
 	/** Drop threshold: drop a field if P(drop) ≥ threshold. Default 0.5. */
 	threshold?: number;
+	/**
+	 * @internal Keep `__proto__`, `constructor` and `prototype` fields as own properties of
+	 * `filtered`, for a copy only read for its strings. Off by default: they are skipped.
+	 */
+	keepDangerousKeys?: boolean;
 }
 
 export interface SfePreprocessResult<T> {
@@ -404,6 +486,7 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	// each element-free path once, if any of its leaves was dropped.
 	const dropped = Array.from(dropPaths).sort();
 
-	const filtered = compactUndefined(filterDrops(value, drops, depthFlag), depthFlag);
+	const keepKeys = options.keepDangerousKeys === true;
+	const filtered = compactUndefined(filterDrops(value, drops, depthFlag, keepKeys), depthFlag, keepKeys);
 	return { filtered, dropped, truncatedAtDepth: depthFlag.hit || undefined };
 }

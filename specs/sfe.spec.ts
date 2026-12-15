@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { FastText } from "fasttext.wasm";
 import { describe, expect, it } from "vitest";
 import { createPromptDefense, type SfePredictor, sfePreprocess } from "../src";
-import { getDefaultSfeModelPath } from "../src/sfe/preprocess";
+import { getDefaultSfeModelPath, readsAsText } from "../src/sfe/preprocess";
 
 /**
  * Deterministic mock predictor, no dependency on `fasttext.wasm`. The text is
@@ -39,6 +39,12 @@ function dropAt(...positions: number[]): SfePredictor {
 			return texts.map((_, i) => decide(i));
 		},
 	};
+}
+
+/** A predictor that classifies every field as drop, so only `canDrop` decides. */
+function dropAll(): SfePredictor {
+	const predict = async () => ({ label: "drop" as const, prob: 1 });
+	return { predict, predictBatch: (texts: string[]) => Promise.all(texts.map(predict)) };
 }
 
 describe("SFE preprocessor", () => {
@@ -167,13 +173,49 @@ describe("SFE preprocessor", () => {
 			}
 		});
 
-		it("keeps __proto__, constructor and prototype as own fields without touching prototypes", async () => {
-			const input = JSON.parse(
-				'{"id":"rec_1","__proto__":{"polluted":"yes"},"constructor":"text a","prototype":"text b"}',
-			);
-			const result = await sfePreprocess(input, { predictor: mockPredictor() });
-			const filtered = result.filtered as Record<string, unknown>;
+		it.each([
+			["dots", "please.review.the.quarterly.budget.report"],
+			["slashes", "please/review/the/quarterly/budget/report"],
+			["commas", "please,review,the,quarterly,budget,report"],
+			["percent-encoded spaces", "please%20review%20the%20quarterly%20budget%20report"],
+			["camelCase", "PleaseReviewTheQuarterlyBudgetReport"],
+			["a URL path", "https://example.com/please/review/the/quarterly/report"],
+			["a URL query", "https://example.com/search?q=please%20review%20the%20quarterly%20report"],
+			["an email's local part", "please.review.the.quarterly.report@example.com"],
+			["base64", Buffer.from("Please review the quarterly budget report today").toString("base64")],
+		])("keeps a token whose words are joined by %s", async (_, token) => {
+			const result = await sfePreprocess({ ref: token }, { predictor: dropAll() });
+			expect(result.dropped).toEqual([]);
+		});
+
+		it.each([
+			["an ID", "rec_8f2a91c3d4e5f6"],
+			["a UUID", "2b359681-6c1e-4f8a-9d4b-0a1e2f3c4d5e"],
+			["a hash", "3f2a9c7b1e5d8a4f6c0b9e2d7a1f3c5e"],
+			["base64", "eyJoYW5kbGUiOnsidHlwZSI6IkNhbmRpZGF0ZUZpbGUifX0"],
+			["a timestamp", "2026-03-11T13:45:41.612454+00:00"],
+			["an API URL", "https://graph.microsoft.com/v1.0/$metadata#users('u1')/events"],
+			["an email", "sandbox+1@example.com"],
+		])("still drops %s", async (_, token) => {
+			const result = await sfePreprocess({ ref: token }, { predictor: dropAll() });
+			expect(result.dropped).toEqual(["ref"]);
+		});
+
+		const withDangerousKeys = () =>
+			JSON.parse('{"id":"rec_1","__proto__":{"polluted":"yes"},"constructor":"text a","prototype":"text b"}');
+
+		it("skips __proto__, constructor and prototype when it rebuilds a payload", async () => {
+			const result = await sfePreprocess(withDangerousKeys(), { predictor: mockPredictor() });
 			expect(result.dropped).toContain("id");
+			expect(Object.keys(result.filtered as object)).toEqual([]);
+		});
+
+		it("keeps them as own fields, touching no prototype, when asked to", async () => {
+			const result = await sfePreprocess(withDangerousKeys(), {
+				predictor: mockPredictor(),
+				keepDangerousKeys: true,
+			});
+			const filtered = result.filtered as Record<string, unknown>;
 			expect(Object.getPrototypeOf(filtered)).toBe(Object.prototype);
 			expect(Object.keys(filtered).sort()).toEqual(["__proto__", "constructor", "prototype"]);
 			expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -437,5 +479,37 @@ describe("SFE preprocessor", () => {
 			const result = await sfePreprocess(node, { predictor: mockPredictor() });
 			expect(result.truncatedAtDepth).toBe(true);
 		});
+	});
+});
+
+describe("readsAsText", () => {
+	const wrapped = Buffer.from("x".repeat(300))
+		.toString("base64")
+		.replace(/(.{76})/g, "$1\n");
+	it.each([
+		["wrapped base64", wrapped],
+		[
+			"binary read as text",
+			"PK\u0003\u0004\u0014\u0000 \u0000\ufffd\ufffd [Content_Types].xml \u0000 word/document.xmlPK",
+		],
+		[
+			"a decoded signed URL",
+			"https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Credential=AKIA/2026/us-east-1/s3/aws4_request X-Amz-Signature=3f2a9c7b1e5d",
+		],
+		["an ID", "rec_8f2a91c3d4e5f6"],
+	])("is false for %s", (_, value) => {
+		expect(readsAsText(value)).toBe(false);
+	});
+
+	it.each([
+		[
+			"HTML prose",
+			'<p><span style="color:rgb(78,78,78)">This plan will help you plan the quarter with the team.</span></p>',
+		],
+		["German prose", "Das Quartalstreffen behandelte die Einstellung und das Budget des Teams."],
+		["CJK prose", "四半期の計画会議では採用と予算について話し合いました"],
+		["words joined by dots", "please.review.the.attached.contract"],
+	])("is true for %s", (_, value) => {
+		expect(readsAsText(value)).toBe(true);
 	});
 });

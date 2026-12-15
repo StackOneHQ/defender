@@ -17,7 +17,7 @@ import {
 import { getDefaultTier3Provider, isGenericLlmProvider } from "../classifiers/tier3-orchestrator";
 import { createConfig, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH, MAX_TRAVERSAL_DEPTH } from "../config";
 import { decodeAllLevels } from "../sanitizers/encoding-detector";
-import { getDefaultPredictor, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
+import { getDefaultPredictor, readsAsText, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
 import type {
 	DataBoundary,
 	PromptDefenseConfig,
@@ -38,6 +38,7 @@ import { estimateSize } from "../utils/structure";
 import { countOf, phraseKey, safeEnd, safeStart, truncate } from "../utils/text";
 import { cleanHighRiskContent } from "./sentence-cleaner";
 import { createToolResultSanitizer, type ToolResultSanitizer } from "./tool-result-sanitizer";
+import { isUnreadable } from "./unreadable";
 
 /**
  * How defender decides which tiers run on each call.
@@ -141,9 +142,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"). `null` only when every string was scored, too short or dropped
-	 * by SFE, and nothing was cut or unreadable before Tier 2. Otherwise absent unless something flagged,
-	 * and always absent in `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"). `null` only when Tier 2 judged every piece of text that could
+	 * carry an instruction; absent unless something flagged when some went unjudged, and always in
+	 * `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -243,27 +244,6 @@ export interface DefenseResult {
 		blockingChunk?: number;
 		oversize?: boolean;
 	};
-}
-
-/** True for values extractStrings can't fully read: not a primitive, array, or plain object with only enumerable string keys. */
-function isUnreadable(value: unknown): boolean {
-	if (typeof value === "function" || typeof value === "symbol") return true;
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-	const proto = Object.getPrototypeOf(value);
-	if (proto !== Object.prototype && proto !== null) return true;
-	return Reflect.ownKeys(value).length !== Object.keys(value).length;
-}
-
-/** Whether any value in `obj` is one Tier 2 can't fully read (see isUnreadable), within the depth limit. */
-function containsUnreadable(obj: unknown): boolean {
-	const walk = (value: unknown, depth: number): boolean => {
-		if (depth > MAX_TRAVERSAL_DEPTH) return false;
-		if (isUnreadable(value)) return true;
-		if (Array.isArray(value)) return value.some((item) => walk(item, depth + 1));
-		if (value && typeof value === "object") return Object.values(value).some((v) => walk(v, depth + 1));
-		return false;
-	};
-	return walk(obj, 0);
 }
 
 /**
@@ -2469,6 +2449,7 @@ export class PromptDefense {
 					const pre = await sfePreprocess(value, {
 						predictor,
 						threshold: this.sfeThreshold,
+						keepDangerousKeys: true,
 					});
 					sfeFilteredValue = pre.filtered;
 					fieldsDropped = pre.dropped;
@@ -2551,8 +2532,8 @@ export class PromptDefense {
 		let tier2PairsScored = false;
 		// Tier 2 ran but had no text to score, so nothing flags at any level.
 		let tier2NothingToScore = false;
-		// A string's prepareChunks failed, so its text went unscored.
-		let tier2SkipFailed = false;
+		// Why some text wasn't judged by Tier 2. `flaggedAt` is null only when this stays empty.
+		const unjudged = new Set<"failed" | "truncated" | "unreadable" | "outside tier2Fields">();
 		const unreadFlag = { hit: false };
 		const levels = this.levels;
 
@@ -2592,11 +2573,13 @@ export class PromptDefense {
 					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag).filter(
 						(s) => s.length > 0,
 					);
-					// SFE rebuilds what it keeps as plain objects, so judge readability on the original.
-					if (sfeFilteredValue !== value && !unreadFlag.hit) unreadFlag.hit = containsUnreadable(value);
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;
+					if (fieldsForTier2?.length) {
+						const all = extractStrings(sfeFilteredValue, undefined, { hit: false }, { hit: false });
+						if (all.filter((t) => t.length > 0).length > extracted) unjudged.add("outside tier2Fields");
+					}
 					for (let i = 0; i < extracted; i++) {
 						origin.push(i);
 						const head = strings[i].slice(0, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH);
@@ -2617,6 +2600,7 @@ export class PromptDefense {
 					}
 				} catch (err) {
 					payloadError = true;
+					unjudged.add("unreadable");
 					tier2SkipReason = `Tier 2 extraction error: ${describeError(err)}`;
 				}
 			}
@@ -2650,7 +2634,7 @@ export class PromptDefense {
 				for (const prep of preps) {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
-						if (prep.failed) tier2SkipFailed = true;
+						if (prep.failed) unjudged.add("failed");
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2721,6 +2705,7 @@ export class PromptDefense {
 							allScores = dedupeIndex.map((u) => uniqueScores[u]);
 						}
 					} catch (err) {
+						unjudged.add("failed");
 						tier2SkipReason = `Inference error: ${describeError(err)}`;
 					}
 					const tAggStart = performance.now();
@@ -2749,6 +2734,8 @@ export class PromptDefense {
 							// Read in full: nothing cut off, and no chunk zeroed by the degeneracy guard.
 							let fullyRead = !preps[i].truncated;
 							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
+							// A machine token cut short is still one: Tier 1 reads it whole, and it holds no instruction.
+							if (!fullyRead && readsAsText(strings[i])) unjudged.add("truncated");
 							if (fullyRead) {
 								readByTier2.add(strings[i]);
 								chunksByText.set(strings[i], allChunks.slice(start, end));
@@ -2928,15 +2915,16 @@ export class PromptDefense {
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
 			tier1Index >= riskLevels.indexOf("high");
-		// Text cut, unreadable or failed before Tier 2 scored it, so `null` can't claim nothing flags.
-		// SFE drops are a judgement that a field isn't user text, like a too-short skip, not a loss.
-		const nothingUnscored =
-			!tier2SkipFailed &&
-			!depthFlag.hit &&
-			!unreadFlag.hit &&
-			sanitized.metadata.analysisTruncated !== true &&
-			!sanitized.metadata.sizeMetrics.depthLimitHit &&
-			!sanitized.metadata.sizeMetrics.sizeLimitHit;
+		// Text cut by a limit or held where Tier 2 can't read it wasn't judged either.
+		if (
+			depthFlag.hit ||
+			sanitized.metadata.analysisTruncated === true ||
+			sanitized.metadata.sizeMetrics.depthLimitHit ||
+			sanitized.metadata.sizeMetrics.sizeLimitHit
+		)
+			unjudged.add("truncated");
+		if (unreadFlag.hit) unjudged.add("unreadable");
+		const nothingUnscored = unjudged.size === 0;
 		const flaggedAt: ProtectionLevel | null | undefined = !levels
 			? undefined
 			: tier1Flags

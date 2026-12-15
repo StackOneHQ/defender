@@ -190,7 +190,18 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r.flaggedAt).toBeNull();
 	});
 
-	it("is null when tier2Fields matches nothing", async () => {
+	it("is null when tier2Fields matches nothing and the result holds no other text", async () => {
+		stubTier2({});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			tier2Fields: ["missing"],
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ count: 3, active: true }, "generic_get_record");
+		expect(r.tier2SkipReason).toBe("No strings found in tier2Fields");
+		expect(r.flaggedAt).toBeNull();
+	});
+
+	it("is absent when text lies outside tier2Fields", async () => {
 		stubTier2({});
 		const r = await createPromptDefense({
 			blockHighRisk: true,
@@ -198,7 +209,7 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 			tier2Config: { levels: LEVELS },
 		}).defendToolResult({ description: PLAIN }, "generic_get_record");
 		expect(r.tier2SkipReason).toBe("No strings found in tier2Fields");
-		expect(r.flaggedAt).toBeNull();
+		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
 	it.each([
@@ -307,7 +318,6 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 			useSfe: { predictor },
 			tier2Config: { levels: LEVELS },
 		}).defendToolResult({ records: [record(1), record(2)], offset: "itrA1b2C3d4E5f6" }, "generic_list_records");
-		expect(r.fieldsDropped.length).toBeGreaterThan(0);
 		expect(r.flaggedAt).toBeNull();
 	});
 
@@ -329,6 +339,58 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 			expect(r.flaggedAt).toBe("low");
 		},
 	);
+
+	it("is absent when Tier 2 cut a string short", async () => {
+		stubTier2({});
+		vi.spyOn(Tier2Classifier.prototype, "prepareChunks").mockImplementation(async (text: string) => ({
+			chunks: [text],
+			skipped: false,
+			truncated: true,
+		}));
+		const r = await scan({ description: PLAIN });
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is null when Tier 2 cut short only a machine token", async () => {
+		stubTier2({});
+		const token =
+			"iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQ";
+		vi.spyOn(Tier2Classifier.prototype, "prepareChunks").mockImplementation(async (text: string) => ({
+			chunks: [text],
+			skipped: false,
+			truncated: text === token,
+		}));
+		const r = await scan({ description: PLAIN, image: token });
+		expect(r.flaggedAt).toBeNull();
+	});
+
+	it("is absent when a value can't be read for Tier 2", async () => {
+		stubTier2({});
+		const value = { description: PLAIN };
+		let reads = 0;
+		Object.defineProperty(value, "note", {
+			enumerable: true,
+			get: () => {
+				reads++;
+				if (reads > 1) throw new Error("unreadable");
+				return PLAIN;
+			},
+		});
+		const r = await scan(value);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("keeps an encoded token that decodes to text, so Tier 2 scores what it says", async () => {
+		stubTier2({ [TIER1_MATCH]: [0.95, 0.1] });
+		const drop = async () => ({ label: "drop" as const, prob: 1 });
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			useSfe: { predictor: { predict: drop, predictBatch: (texts) => Promise.all(texts.map(drop)) } },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ ref: Buffer.from(TIER1_MATCH).toString("base64") }, "generic_get_record");
+		expect(r.fieldsDropped).toEqual([]);
+		expect(r.flaggedAt).toBe("low");
+	});
 
 	const hidden = Object.defineProperty({}, "text", { value: PLAIN, enumerable: false });
 	it.each([

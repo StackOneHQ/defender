@@ -205,7 +205,7 @@ export const DEFAULT_TIER2_CLASSIFIER_CONFIG: Tier2ClassifierConfig = {
  */
 const _vocabCache = new Map<string, Set<string> | null>();
 
-function wordPieceVocab(modelDir: string): Set<string> | null {
+export function wordPieceVocab(modelDir: string): Set<string> | null {
 	if (!_vocabCache.has(modelDir)) {
 		let vocab: Set<string> | null = null;
 		try {
