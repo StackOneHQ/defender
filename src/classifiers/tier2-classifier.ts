@@ -673,6 +673,8 @@ export class Tier2Classifier {
 		chunks: string[];
 		skipped: boolean;
 		skipReason?: string;
+		/** True when the skip is a failure (warmup or token count), not a lack of text to score. */
+		failed?: boolean;
 		/** True when Tier 2 won't score all of the text: cut at `maxTextLength`, or a sentence longer than the model window. */
 		truncated?: boolean;
 	}> {
@@ -694,6 +696,7 @@ export class Tier2Classifier {
 				chunks: [],
 				skipped: true,
 				skipReason: `Warmup error: ${err instanceof Error ? err.message : String(err)}`,
+				failed: true,
 			};
 		}
 
@@ -715,6 +718,7 @@ export class Tier2Classifier {
 				chunks: [],
 				skipped: true,
 				skipReason: `Token count error: ${err instanceof Error ? err.message : String(err)}`,
+				failed: true,
 			};
 		}
 

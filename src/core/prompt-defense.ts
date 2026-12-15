@@ -141,8 +141,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"), or `null` when Tier 2 scored it and none does. Absent
-	 * when no level could be judged, and in `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"), or `null` when none does, including when there was no text
+	 * to score. With `coverageDegraded`, `null` means nothing flagged in what was scored. Absent when
+	 * no level could be judged, and in `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -2519,6 +2520,8 @@ export class PromptDefense {
 		let tier2NonFinite = false;
 		let tier2FlaggedIndex: number | undefined;
 		let tier2PairsScored = false;
+		// Tier 2 ran but had no text to score, so nothing flags at any level.
+		let tier2NothingToScore = false;
 		const levels = this.levels;
 
 		if (this.tier2Classifier) {
@@ -2608,9 +2611,11 @@ export class PromptDefense {
 				const allChunks: string[] = [];
 				const stringRanges: Array<{ start: number; end: number }> = [];
 				const skipReasons = new Set<string>();
+				let skipFailed = false;
 				for (const prep of preps) {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
+						if (prep.failed) skipFailed = true;
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2619,6 +2624,7 @@ export class PromptDefense {
 				}
 
 				if (allChunks.length === 0) {
+					tier2NothingToScore = !skipFailed;
 					const reasons = Array.from(skipReasons);
 					tier2SkipReason =
 						reasons.length === 0
@@ -2844,6 +2850,7 @@ export class PromptDefense {
 				}
 			} else if (tier2Ready && !payloadError) {
 				// (skip when payloadError: extraction threw and already set a more specific reason)
+				tier2NothingToScore = true;
 				tier2SkipReason = this.tier2Fields?.length
 					? "No strings found in tier2Fields"
 					: "No strings extracted from tool result";
@@ -2886,13 +2893,20 @@ export class PromptDefense {
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
 			tier1Index >= riskLevels.indexOf("high");
+		// Text dropped before Tier 2 (depth, size, SFE) wasn't scored, so no level can be judged from it.
+		const nothingDropped =
+			!depthFlag.hit &&
+			fieldsDropped.length === 0 &&
+			sanitized.metadata.analysisTruncated !== true &&
+			!sanitized.metadata.sizeMetrics.depthLimitHit &&
+			!sanitized.metadata.sizeMetrics.sizeLimitHit;
 		const flaggedAt: ProtectionLevel | null | undefined = !levels
 			? undefined
 			: tier1Flags
 				? PROTECTION_LEVELS[0]
 				: tier2FlaggedIndex !== undefined
 					? PROTECTION_LEVELS[tier2FlaggedIndex]
-					: tier2PairsScored
+					: tier2PairsScored || (tier2NothingToScore && nothingDropped)
 						? null
 						: undefined;
 
