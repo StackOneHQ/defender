@@ -281,8 +281,10 @@ export function unreadCharacters(text: string, modelDir: string): number | null 
 		.normalize("NFD")
 		.replace(/\p{Mn}/gu, "");
 	let unread = 0;
+	// BERT splits on whitespace, Unicode punctuation, ASCII symbols and CJK ideographs. Other
+	// symbols stay inside their word, and one the vocabulary can't spell makes the word [UNK].
 	const words = folded.split(
-		/\s+|([\p{P}\p{S}]|[\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2A6DF}\u{2A700}-\u{2CEAF}\u{2F800}-\u{2FA1F}])/u,
+		/\s+|([\p{P}!-/:-@[-`{-~]|[\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2A6DF}\u{2A700}-\u{2CEAF}\u{2F800}-\u{2FA1F}])/u,
 	);
 	for (const word of words) {
 		if (!word) continue;
@@ -290,6 +292,20 @@ export function unreadCharacters(text: string, modelDir: string): number | null 
 		if (letters.length > 100 || letters.some((c) => !chars.has(c))) unread += letters.length;
 	}
 	return unread;
+}
+
+// Format characters and variation selectors, which carry no text of their own once removed.
+// Tag characters that mirror ASCII are decoded, not removed, so they don't count.
+// biome-ignore lint/suspicious/noMisleadingCharacterClass: variation selectors are matched alone, on purpose
+const INVISIBLE_RE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+
+function invisibleCharacters(text: string): number {
+	let count = 0;
+	for (const [c] of text.matchAll(INVISIBLE_RE)) {
+		const code = c.codePointAt(0) ?? 0;
+		if (code < 0xe0020 || code > 0xe007e) count++;
+	}
+	return count;
 }
 
 /**
@@ -744,6 +760,8 @@ export class Tier2Classifier {
 		/** True when Tier 2 won't score all of the text: cut at `maxTextLength`, or a sentence longer than the model window. */
 		truncated?: boolean;
 	}> {
+		// Invisible characters normalization removes never reach the model (tag text is decoded instead).
+		const removed = invisibleCharacters(text);
 		// See comment in `classify()` — strip boundary markers before sizing
 		// and tokenization so self-wrapped / spoofed tags don't corrupt scores.
 		text = normalizeForClassification(text, this.modelDir);
@@ -757,7 +775,7 @@ export class Tier2Classifier {
 		// With a tokenizer it can't read, it can't tell, so the text counts as unjudged.
 		const unread = unreadCharacters(bounded, this.modelDir);
 		const truncated =
-			text.length > this.config.maxTextLength || unread === null || unread >= this.config.minTextLength;
+			text.length > this.config.maxTextLength || unread === null || unread + removed >= this.config.minTextLength;
 
 		try {
 			await this.onnxClassifier.warmup();

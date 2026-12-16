@@ -431,6 +431,18 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r.flaggedAt).toBe("low");
 	});
 
+	it("is null when a chunk is degenerate, which can't phrase an instruction", async () => {
+		stubTier2({});
+		vi.spyOn(Tier2Classifier.prototype, "classifyChunksBatchPair").mockImplementation(
+			async (chunks: string[], padding?: { degenerateRows?: number[] }) => {
+				padding?.degenerateRows?.push(0);
+				return chunks.map((_, i) => (i === 0 ? { main: 0, aux: null } : { main: 0.01, aux: 0.9 }));
+			},
+		);
+		const r = await scan({ company: "JOHNSON & JOHNSON", description: PLAIN });
+		expect(r.flaggedAt).toBeNull();
+	});
+
 	it("is absent when a value can't be read for Tier 2", async () => {
 		stubTier2({});
 		const value = { description: PLAIN };

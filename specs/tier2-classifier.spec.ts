@@ -12,6 +12,15 @@ import {
 
 describe("#Tier2Classifier", () => {
 	describe(".prepareChunks", () => {
+		it("marks text hidden in invisible characters normalization removes as cut", async () => {
+			const classifier = createTier2Classifier();
+			const hidden = Array.from({ length: 40 }, (_, i) => String.fromCodePoint(0xfe00 + (i % 16))).join("");
+			const vs = await classifier.prepareChunks(`Meeting notes about the quarter.${hidden}`);
+			const few = await classifier.prepareChunks("Meeting notes\u200B about the\u200B quarter.");
+			expect(vs.truncated).toBe(true);
+			expect(few.truncated).toBeFalsy();
+		});
+
 		it("marks text the model would only see as unknown tokens as cut", async () => {
 			const classifier = createTier2Classifier();
 			const thai = await classifier.prepareChunks(
@@ -480,6 +489,11 @@ describe("unreadCharacters", () => {
 		expect(unreadCharacters("The quarterly planning meeting covered hiring, budgets and the roadmap.", dir)).toBe(
 			0,
 		);
+	});
+
+	it("counts a whole word a non-ASCII symbol joins, as BERT keeps it in the word", () => {
+		expect(unreadCharacters("Quarterly\u20BD planning\u20BD meeting\u20BD", dir)).toBeGreaterThanOrEqual(20);
+		expect(unreadCharacters("price$total^note", dir)).toBe(0);
 	});
 
 	it("counts a word over 100 characters", () => {

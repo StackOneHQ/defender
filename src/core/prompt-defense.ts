@@ -2731,8 +2731,10 @@ export class PromptDefense {
 							if (start < 0) continue;
 							// Read in full: nothing cut off, and no chunk zeroed by the degeneracy guard.
 							let fullyRead = !preps[i].truncated;
-							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
 							if (!fullyRead) unjudged.add("cut");
+							// A degenerate chunk (a few tokens, one dominant) can't phrase an instruction, so it
+							// counts as judged, but Tier 1 matches in it aren't gated on Tier 2.
+							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
 							if (fullyRead) {
 								readByTier2.add(strings[i]);
 								chunksByText.set(strings[i], allChunks.slice(start, end));
