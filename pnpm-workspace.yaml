@@ -14,6 +14,8 @@ minimumReleaseAgeExclude:
 # Transformers 3.8.1 pins sharp 0.34, which has open advisories. We never load images.
 overrides:
   sharp: 0.35.5
+  # onnxruntime-node 1.21 asks for tar ^7 but uses it only in its install script, which allowBuilds turns off.
+  tar: 8.0.2
 
 # Build-script policy (formerly "pnpm.onlyBuiltDependencies").
 # pnpm 11 requires an EXPLICIT allow/deny per package with install scripts,

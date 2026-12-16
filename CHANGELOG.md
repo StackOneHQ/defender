@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.8](https://github.com/StackOneHQ/defender/compare/defender-v0.9.7...defender-v0.9.8) (2026-12-15)
+
+
+### Bug Fixes
+
+* **ENG-5098:** report flaggedAt null when Tier 2 has nothing to score ([#166](https://github.com/StackOneHQ/defender/issues/166)) ([861aeaa](https://github.com/StackOneHQ/defender/commit/861aeaacde9168deca2a3b724c53534d7b8efe62))
+
 ## [0.9.7](https://github.com/StackOneHQ/defender/compare/defender-v0.9.6...defender-v0.9.7) (2026-12-11)
 
 
