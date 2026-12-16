@@ -198,6 +198,7 @@ interface Field {
 function extractFields(
 	obj: unknown,
 	depthFlag: { hit: boolean },
+	opaque: (value: unknown) => boolean = () => false,
 	path = "",
 	depth = -1,
 	stackDepth = 0,
@@ -216,15 +217,16 @@ function extractFields(
 	const out: Field[] = [];
 	// Push one at a time, not `out.push(...children)`: a wide payload overflows
 	// the JS argument-count limit and throws. A loop has no such cap.
+	if (opaque(obj)) return out;
 	if (obj !== null && typeof obj === "object" && !Array.isArray(obj)) {
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
 			let child = path ? `${path}.${k}` : k;
 			if (child.length > MAX_PATH_CHARS) child = child.slice(-MAX_PATH_CHARS);
-			for (const f of extractFields(v, depthFlag, child, depth + 1, stackDepth + 1, obj, k)) out.push(f);
+			for (const f of extractFields(v, depthFlag, opaque, child, depth + 1, stackDepth + 1, obj, k)) out.push(f);
 		}
 	} else if (Array.isArray(obj)) {
 		for (let i = 0; i < obj.length; i++) {
-			for (const f of extractFields(obj[i], depthFlag, path, depth, stackDepth + 1, obj, i)) out.push(f);
+			for (const f of extractFields(obj[i], depthFlag, opaque, path, depth, stackDepth + 1, obj, i)) out.push(f);
 		}
 	} else {
 		const vt = valueType(obj);
@@ -287,7 +289,7 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, kee
 			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, keepKeys, depth + 1);
 		return out as unknown as T;
 	}
-	if (isUnreadable(obj)) return obj;
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const dropped = drops.get(obj);
 		const out: Record<string, unknown> = {};
@@ -304,7 +306,7 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, kee
 }
 
 // Copies a field into a rebuilt object. `__proto__`, `constructor` and `prototype` are skipped,
-// unless `keepKeys` asks for them as own data properties, which touch no prototype.
+// unless `keepKeys` (stringsOnly) asks for them as own data properties, which touch no prototype.
 function setKey(out: Record<string, unknown>, key: string, value: unknown, keepKeys: boolean): void {
 	if (!DANGEROUS_KEYS.has(key)) out[key] = value;
 	else if (keepKeys) Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
@@ -324,7 +326,7 @@ function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, keepKeys: bool
 			.map((x) => compactUndefined(x, depthFlag, keepKeys, depth + 1));
 		return filtered as unknown as T;
 	}
-	if (isUnreadable(obj)) return obj;
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
@@ -342,10 +344,10 @@ export interface SfePreprocessOptions {
 	/** Drop threshold: drop a field if P(drop) ≥ threshold. Default 0.5. */
 	threshold?: number;
 	/**
-	 * @internal Keep `__proto__`, `constructor` and `prototype` fields as own properties of
-	 * `filtered`, for a copy only read for its strings. Off by default: they are skipped.
+	 * @internal For a copy only read for its strings: keep `__proto__`, `constructor` and
+	 * `prototype` fields as own properties, and values a string walk can't read by reference.
 	 */
-	keepDangerousKeys?: boolean;
+	stringsOnly?: boolean;
 }
 
 export interface SfePreprocessResult<T> {
@@ -381,7 +383,8 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	const threshold = options.threshold ?? 0.5;
 
 	const depthFlag = { hit: false };
-	const fields = extractFields(value, depthFlag);
+	const keepKeys = options.stringsOnly === true;
+	const fields = extractFields(value, depthFlag, keepKeys ? isUnreadable : undefined);
 	const candidates = fields.filter((f) => f.valueType === "string" || f.valueType === "null");
 	if (candidates.length === 0) {
 		return { filtered: value, dropped: [], truncatedAtDepth: depthFlag.hit || undefined };
@@ -418,7 +421,6 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	// each element-free path once, if any of its leaves was dropped.
 	const dropped = Array.from(dropPaths).sort();
 
-	const keepKeys = options.keepDangerousKeys === true;
 	const filtered = compactUndefined(filterDrops(value, drops, depthFlag, keepKeys), depthFlag, keepKeys);
 	return { filtered, dropped, truncatedAtDepth: depthFlag.hit || undefined };
 }

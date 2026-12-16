@@ -143,8 +143,8 @@ export interface DefenseResult {
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
 	 * (a counted Tier 1 threat is "low"). `null` only when Tier 2 judged all the text it reads, with
-	 * SFE drops counted as judged; absent unless something flagged when some went unjudged, and always
-	 * in `tier3_only`. Independent of `allowed`.
+	 * SFE drops counted as judged. Absent when some went unjudged, unless something flagged, and in
+	 * `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -2451,7 +2451,7 @@ export class PromptDefense {
 					const pre = await sfePreprocess(value, {
 						predictor,
 						threshold: this.sfeThreshold,
-						keepDangerousKeys: true,
+						stringsOnly: true,
 					});
 					sfeFilteredValue = pre.filtered;
 					fieldsDropped = pre.dropped;
@@ -2535,7 +2535,7 @@ export class PromptDefense {
 		// Tier 2 ran but had no text to score, so nothing flags at any level.
 		let tier2NothingToScore = false;
 		// Why some text wasn't judged by Tier 2. `flaggedAt` is null only when this stays empty.
-		const unjudged = new Set<"failed" | "truncated" | "unreadable" | "outside tier2Fields">();
+		const unjudged = new Set<"failed" | "cut" | "limit" | "unreadable" | "outside tier2Fields">();
 		const unreadFlag = { hit: false };
 		const levels = this.levels;
 
@@ -2636,7 +2636,7 @@ export class PromptDefense {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
 						if (prep.failed) unjudged.add("failed");
-						else if (prep.unscored) unjudged.add("truncated");
+						else if (prep.unscored) unjudged.add("cut");
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2736,8 +2736,7 @@ export class PromptDefense {
 							// Read in full: nothing cut off, and no chunk zeroed by the degeneracy guard.
 							let fullyRead = !preps[i].truncated;
 							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
-							// A single token with no whitespace cut short counts as read, as for SFE drops.
-							if (!fullyRead && /\s/.test(strings[i].trim())) unjudged.add("truncated");
+							if (!fullyRead) unjudged.add("cut");
 							if (fullyRead) {
 								readByTier2.add(strings[i]);
 								chunksByText.set(strings[i], allChunks.slice(start, end));
@@ -2748,7 +2747,10 @@ export class PromptDefense {
 							for (let j = start; j < end; j++) {
 								const raw = allScores[j];
 								const safeScore = Number.isFinite(raw) ? raw : 0;
-								if (!Number.isFinite(raw)) tier2NonFinite = true;
+								if (!Number.isFinite(raw)) {
+									tier2NonFinite = true;
+									unjudged.add("failed");
+								}
 								if (safeScore > sMax) {
 									sMax = safeScore;
 									sMaxChunk = allChunks[j] ?? "";
@@ -2759,6 +2761,9 @@ export class PromptDefense {
 								}
 								if (levels && allPairs) {
 									const aux = allPairs[j]?.aux;
+									// A null aux is a degenerate chunk, already counted as cut.
+									if (aux !== null && aux !== undefined && !Number.isFinite(aux))
+										unjudged.add("failed");
 									if (aux !== null && aux !== undefined && Number.isFinite(aux)) {
 										const at = PROTECTION_LEVELS.findIndex(
 											(level) =>
@@ -2924,7 +2929,7 @@ export class PromptDefense {
 			sanitized.metadata.sizeMetrics.depthLimitHit ||
 			sanitized.metadata.sizeMetrics.sizeLimitHit
 		)
-			unjudged.add("truncated");
+			unjudged.add("limit");
 		if (unreadFlag.hit) unjudged.add("unreadable");
 		const nothingUnscored = unjudged.size === 0;
 		const flaggedAt: ProtectionLevel | null | undefined = !levels

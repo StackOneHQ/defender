@@ -148,10 +148,16 @@ describe("flaggedAt", () => {
 		expect(r.flaggedAt).toBe("medium");
 	});
 
-	it("ignores a non-finite aux score", async () => {
+	it("is absent when a chunk's aux score isn't a number", async () => {
 		stubTier2({ [PLAIN]: [0.95, Number.NaN] });
 		const r = await scan({ description: PLAIN });
-		expect(r.flaggedAt).toBeNull();
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is absent when a chunk's main score isn't a number", async () => {
+		stubTier2({ [PLAIN]: [Number.NaN, 0.9] });
+		const r = await scan({ description: PLAIN });
+		expect(r).not.toHaveProperty("flaggedAt");
 	});
 });
 
@@ -369,7 +375,7 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
-	it("is null when Tier 2 cut short only a machine token", async () => {
+	it("is absent when Tier 2 cut short a single token", async () => {
 		stubTier2({});
 		const token =
 			"iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQ";
@@ -379,7 +385,7 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 			truncated: text === token,
 		}));
 		const r = await scan({ description: PLAIN, image: token });
-		expect(r.flaggedAt).toBeNull();
+		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
 	it("is absent when Tier 2 cut short spaced text that opens with machine tokens", async () => {

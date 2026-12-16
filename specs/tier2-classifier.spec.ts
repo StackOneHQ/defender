@@ -10,6 +10,21 @@ import {
 } from "../src/classifiers/tier2-classifier";
 
 describe("#Tier2Classifier", () => {
+	describe(".prepareChunks", () => {
+		it("marks a long text with no sentence long enough to score as unscored", async () => {
+			const classifier = createTier2Classifier();
+			const result = await classifier.prepareChunks("Go on. Do so. ".repeat(120));
+			expect(result).toMatchObject({ skipped: true, unscored: true });
+		});
+
+		it("leaves a short text skipped as too short, not unscored", async () => {
+			const classifier = createTier2Classifier();
+			const result = await classifier.prepareChunks("Go on.");
+			expect(result.skipped).toBe(true);
+			expect(result.unscored).toBeUndefined();
+		});
+	});
+
 	describe(".isReady", () => {
 		it("returns false before warmup", () => {
 			// arrange

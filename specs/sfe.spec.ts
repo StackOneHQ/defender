@@ -186,6 +186,25 @@ describe("SFE preprocessor", () => {
 			expect(result.dropped).toEqual(["ref"]);
 		});
 
+		class Record_ {
+			note = "text a";
+		}
+
+		it("copies values a string walk can't read, as before, by default", async () => {
+			const held = new Record_();
+			const result = await sfePreprocess({ id: "rec_1", held }, { predictor: mockPredictor() });
+			expect((result.filtered as { held: unknown }).held).not.toBe(held);
+		});
+
+		it("keeps them by reference for a strings-only copy", async () => {
+			const held = new Record_();
+			const result = await sfePreprocess(
+				{ id: "rec_1", held },
+				{ predictor: mockPredictor(), stringsOnly: true },
+			);
+			expect((result.filtered as { held: unknown }).held).toBe(held);
+		});
+
 		const withDangerousKeys = () =>
 			JSON.parse('{"id":"rec_1","__proto__":{"polluted":"yes"},"constructor":"text a","prototype":"text b"}');
 
@@ -198,7 +217,7 @@ describe("SFE preprocessor", () => {
 		it("keeps them as own fields, touching no prototype, when asked to", async () => {
 			const result = await sfePreprocess(withDangerousKeys(), {
 				predictor: mockPredictor(),
-				keepDangerousKeys: true,
+				stringsOnly: true,
 			});
 			const filtered = result.filtered as Record<string, unknown>;
 			expect(Object.getPrototypeOf(filtered)).toBe(Object.prototype);
