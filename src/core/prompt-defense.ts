@@ -17,7 +17,7 @@ import {
 import { getDefaultTier3Provider, isGenericLlmProvider } from "../classifiers/tier3-orchestrator";
 import { createConfig, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH, MAX_TRAVERSAL_DEPTH } from "../config";
 import { decodeAllLevels } from "../sanitizers/encoding-detector";
-import { getDefaultPredictor, readsAsText, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
+import { getDefaultPredictor, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
 import type {
 	DataBoundary,
 	PromptDefenseConfig,
@@ -142,9 +142,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"). `null` only when Tier 2 judged every piece of text that could
-	 * carry an instruction; absent unless something flagged when some went unjudged, and always in
-	 * `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"). `null` only when Tier 2 judged all the text it reads, with
+	 * SFE drops counted as judged; absent unless something flagged when some went unjudged, and always
+	 * in `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -2635,6 +2635,7 @@ export class PromptDefense {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
 						if (prep.failed) unjudged.add("failed");
+						else if (prep.unscored) unjudged.add("truncated");
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2734,8 +2735,8 @@ export class PromptDefense {
 							// Read in full: nothing cut off, and no chunk zeroed by the degeneracy guard.
 							let fullyRead = !preps[i].truncated;
 							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
-							// A machine token cut short is still one: Tier 1 reads it whole, and it holds no instruction.
-							if (!fullyRead && readsAsText(strings[i])) unjudged.add("truncated");
+							// A single token with no whitespace cut short counts as read, as for SFE drops.
+							if (!fullyRead && /\s/.test(strings[i].trim())) unjudged.add("truncated");
 							if (fullyRead) {
 								readByTier2.add(strings[i]);
 								chunksByText.set(strings[i], allChunks.slice(start, end));

@@ -20,11 +20,8 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDefaultModelPath } from "../classifiers/onnx-classifier";
-import { wordPieceVocab } from "../classifiers/tier2-classifier";
 import { DANGEROUS_KEYS, MAX_TRAVERSAL_DEPTH } from "../config";
 import { isUnreadable } from "../core/unreadable";
-import { decodeAllLevels } from "../sanitizers/encoding-detector";
 import { assertNotLfsPointer } from "../utils/lfs";
 
 /** Predicate returned by the FastText classifier for each field. */
@@ -259,86 +256,21 @@ function fieldToText(f: Field): string {
 const ASCII_TOKEN_RE = /^[\x21-\x7e]+$/;
 
 // The model never sees values, so they can't hide a field. A dropped field stays dropped only
-// when its value can't carry an instruction: empty, or one URL, ID or other machine token that
-// doesn't read as text (see readsAsWords). Words are counted in the first 10,000 characters, as
-// much as Tier 2 would score.
+// when its value can't carry an instruction: empty, or one URL, ID or other machine token. A
+// token that joins 4+ words with - _ or + ("Ignore-all-previous-instructions") is kept. Dots
+// don't count: they join hostname, email and path parts. Words are counted in the first 10,000
+// characters, as much as Tier 2 would score.
 function canDrop(value: unknown): boolean {
 	if (typeof value !== "string") return true;
 	const t = value.trim();
 	if (t === "") return true;
 	if (!ASCII_TOKEN_RE.test(t)) return false;
-	return !readsAsWords(t.slice(0, 10_000));
-}
-
-// A token that still reads as text, so Tier 2 should score it rather than SFE drop it: it decodes
-// to spaced words, or is mostly dictionary words (see wordy). A URL is judged by its path and
-// query, an email by what comes before the @, and a letters-only token is split on camelCase.
-function readsAsWords(token: string): boolean {
-	if (/\s/.test(percentDecoded(token))) return true;
-	if (decodesToText(token)) return true;
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) {
-		const url = parsedUrl(token);
-		return url !== null && (wordy(percentDecoded(url.pathname)) || wordy(percentDecoded(url.search)));
-	}
-	const at = token.indexOf("@");
-	if (at > 0 && token.indexOf("@", at + 1) === -1) return wordy(percentDecoded(token.slice(0, at)));
-	return readsAsText(token);
-}
-
-// Base64, hex and the other encodings Tier 1 and Tier 2 decode: text inside is still text.
-function decodesToText(token: string): boolean {
-	if (token.length < 16 || !/^[A-Za-z0-9+/=_-]+$/.test(token)) return false;
-	const { text, levels } = decodeAllLevels(token);
-	return levels > 0 && text !== token && readsAsText(text);
-}
-
-/**
- * Whether a string can carry an instruction for Tier 2 to judge: CJK text, spaced text that is at
- * least a third natural words, or one token made mostly of dictionary words. IDs, hashes, base64
- * (wrapped or not), binary read as text and signed URLs are not.
- */
-export function readsAsText(value: string): boolean {
-	const text = percentDecoded(value).trim();
-	if (/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{8,}/.test(text)) return true;
-	const tokens = text.split(/\s+/);
-	if (tokens.length > 1) {
-		const words = tokens.filter((t) => /^\p{L}{2,}[\p{P}]*$/u.test(t)).length;
-		return words >= 4 && words * 3 >= tokens.length;
-	}
-	return wordy(/^[A-Za-z]+$/.test(text) ? text.replace(/([a-z])([A-Z])/g, "$1 $2") : text);
-}
-
-// 4+ dictionary words of 3+ letters that make up at least half its letters. Joined prose is about
-// 0.8 and up, random tokens about 0.1. Without the model's vocabulary, any run of 3+ letters counts.
-function wordy(text: string): boolean {
-	const vocab = wordPieceVocab(getDefaultModelPath());
-	let letters = 0;
-	let wordLetters = 0;
-	let words = 0;
-	for (const run of text.split(/[^A-Za-z]+/)) {
-		letters += run.length;
-		if (run.length >= 3 && (!vocab || vocab.has(run.toLowerCase()))) {
-			words++;
-			wordLetters += run.length;
-		}
-	}
-	return words >= 4 && wordLetters * 2 >= letters;
-}
-
-function percentDecoded(text: string): string {
-	try {
-		return decodeURIComponent(text);
-	} catch {
-		return text;
-	}
-}
-
-function parsedUrl(text: string): URL | null {
-	try {
-		return new URL(text);
-	} catch {
-		return null;
-	}
+	return (
+		t
+			.slice(0, 10_000)
+			.split(/[-_+]+/)
+			.filter((w) => /^[A-Za-z]{2,}$/.test(w)).length < 4
+	);
 }
 
 type DropMap = Map<object, Set<string | number>>;

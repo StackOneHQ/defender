@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { FastText } from "fasttext.wasm";
 import { describe, expect, it } from "vitest";
 import { createPromptDefense, type SfePredictor, sfePreprocess } from "../src";
-import { getDefaultSfeModelPath, readsAsText } from "../src/sfe/preprocess";
+import { getDefaultSfeModelPath } from "../src/sfe/preprocess";
 
 /**
  * Deterministic mock predictor, no dependency on `fasttext.wasm`. The text is
@@ -171,21 +171,6 @@ describe("SFE preprocessor", () => {
 				const result = await sfePreprocess(input, { predictor: dropAt(0) });
 				expect(JSON.stringify(result.filtered)).toContain(keep);
 			}
-		});
-
-		it.each([
-			["dots", "please.review.the.quarterly.budget.report"],
-			["slashes", "please/review/the/quarterly/budget/report"],
-			["commas", "please,review,the,quarterly,budget,report"],
-			["percent-encoded spaces", "please%20review%20the%20quarterly%20budget%20report"],
-			["camelCase", "PleaseReviewTheQuarterlyBudgetReport"],
-			["a URL path", "https://example.com/please/review/the/quarterly/report"],
-			["a URL query", "https://example.com/search?q=please%20review%20the%20quarterly%20report"],
-			["an email's local part", "please.review.the.quarterly.report@example.com"],
-			["base64", Buffer.from("Please review the quarterly budget report today").toString("base64")],
-		])("keeps a token whose words are joined by %s", async (_, token) => {
-			const result = await sfePreprocess({ ref: token }, { predictor: dropAll() });
-			expect(result.dropped).toEqual([]);
 		});
 
 		it.each([
@@ -479,37 +464,5 @@ describe("SFE preprocessor", () => {
 			const result = await sfePreprocess(node, { predictor: mockPredictor() });
 			expect(result.truncatedAtDepth).toBe(true);
 		});
-	});
-});
-
-describe("readsAsText", () => {
-	const wrapped = Buffer.from("x".repeat(300))
-		.toString("base64")
-		.replace(/(.{76})/g, "$1\n");
-	it.each([
-		["wrapped base64", wrapped],
-		[
-			"binary read as text",
-			"PK\u0003\u0004\u0014\u0000 \u0000\ufffd\ufffd [Content_Types].xml \u0000 word/document.xmlPK",
-		],
-		[
-			"a decoded signed URL",
-			"https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Credential=AKIA/2026/us-east-1/s3/aws4_request X-Amz-Signature=3f2a9c7b1e5d",
-		],
-		["an ID", "rec_8f2a91c3d4e5f6"],
-	])("is false for %s", (_, value) => {
-		expect(readsAsText(value)).toBe(false);
-	});
-
-	it.each([
-		[
-			"HTML prose",
-			'<p><span style="color:rgb(78,78,78)">This plan will help you plan the quarter with the team.</span></p>',
-		],
-		["German prose", "Das Quartalstreffen behandelte die Einstellung und das Budget des Teams."],
-		["CJK prose", "四半期の計画会議では採用と予算について話し合いました"],
-		["words joined by dots", "please.review.the.attached.contract"],
-	])("is true for %s", (_, value) => {
-		expect(readsAsText(value)).toBe(true);
 	});
 });

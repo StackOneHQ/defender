@@ -205,7 +205,7 @@ export const DEFAULT_TIER2_CLASSIFIER_CONFIG: Tier2ClassifierConfig = {
  */
 const _vocabCache = new Map<string, Set<string> | null>();
 
-export function wordPieceVocab(modelDir: string): Set<string> | null {
+function wordPieceVocab(modelDir: string): Set<string> | null {
 	if (!_vocabCache.has(modelDir)) {
 		let vocab: Set<string> | null = null;
 		try {
@@ -675,6 +675,8 @@ export class Tier2Classifier {
 		skipReason?: string;
 		/** True when the skip is a failure (warmup or token count), not a lack of text to score. */
 		failed?: boolean;
+		/** Text long enough to score was skipped: no sentence in it reached minTextLength. */
+		unscored?: boolean;
 		/** True when Tier 2 won't score all of the text: cut at `maxTextLength`, or a sentence longer than the model window. */
 		truncated?: boolean;
 	}> {
@@ -731,7 +733,7 @@ export class Tier2Classifier {
 		// chunk, so the gate counts it as unread.
 		const sentences = this.splitIntoSentences(bounded).filter((s) => s.length >= this.config.minTextLength);
 		if (sentences.length === 0) {
-			return { chunks: [], skipped: true, skipReason: "No classifiable sentences" };
+			return { chunks: [], skipped: true, skipReason: "No classifiable sentences", unscored: true };
 		}
 		const { chunks, overlong } = this.packSentences(sentences, maxContentTokens);
 		return { chunks, skipped: false, truncated: truncated || overlong };
