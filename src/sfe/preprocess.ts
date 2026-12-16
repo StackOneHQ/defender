@@ -282,6 +282,7 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, kee
 		depthFlag.hit = true;
 		return obj;
 	}
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (Array.isArray(obj)) {
 		const dropped = drops.get(obj);
 		const out = new Array(obj.length);
@@ -289,7 +290,6 @@ function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, kee
 			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, keepKeys, depth + 1);
 		return out as unknown as T;
 	}
-	if (keepKeys && isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const dropped = drops.get(obj);
 		const out: Record<string, unknown> = {};
@@ -320,13 +320,13 @@ function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, keepKeys: bool
 		depthFlag.hit = true;
 		return obj;
 	}
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (Array.isArray(obj)) {
 		const filtered = obj
 			.filter((x) => x !== undefined)
 			.map((x) => compactUndefined(x, depthFlag, keepKeys, depth + 1));
 		return filtered as unknown as T;
 	}
-	if (keepKeys && isUnreadable(obj)) return obj;
 	if (obj !== null && typeof obj === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {

@@ -217,6 +217,31 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
+	it.each(["01", "4294967295"])("is absent when an array holds a non-index key %s", async (key) => {
+		stubTier2({});
+		const items: string[] = [PLAIN];
+		(items as unknown as Record<string, string>)[key] = SECOND;
+		const r = await scan({ items });
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
+	it("is absent when SFE drops a field next to an array with an extra property", async () => {
+		stubTier2({});
+		const items: string[] & { extra?: string } = [PLAIN];
+		items.extra = SECOND;
+		const predict = async (text: string) => ({
+			label: (text.endsWith(" id") ? "drop" : "keep") as "drop" | "keep",
+			prob: 1,
+		});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			useSfe: { predictor: { predict, predictBatch: (texts) => Promise.all(texts.map(predict)) } },
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ id: "abc123", items }, "generic_get_record");
+		expect(r.fieldsDropped).toEqual(["id"]);
+		expect(r).not.toHaveProperty("flaggedAt");
+	});
+
 	it("is absent when an array holds a property its index walk won't read", async () => {
 		stubTier2({});
 		const items: string[] & { extra?: string } = [PLAIN];
