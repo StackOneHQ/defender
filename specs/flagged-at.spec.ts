@@ -468,6 +468,18 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r.flaggedAt).toBeNull();
 	});
 
+	it("is absent with a tokenizer it can't measure, and still gates Tier 1 on Tier 2", async () => {
+		stubTier2({});
+		vi.spyOn(Tier2Classifier.prototype, "prepareChunks").mockImplementation(async (text: string) => ({
+			chunks: [text],
+			skipped: false,
+			unmeasured: true,
+		}));
+		const r = await scan({ description: TIER1_MATCH });
+		expect(r).not.toHaveProperty("flaggedAt");
+		expect(r.tier1Gated).toBe(true);
+	});
+
 	it("is absent when a value can't be read for Tier 2", async () => {
 		stubTier2({});
 		const value = { description: PLAIN };

@@ -500,6 +500,16 @@ describe("unreadCharacters", () => {
 		expect(unreadCharacters("a".repeat(120), dir)).toBe(120);
 	});
 
+	it("drops control characters as the tokenizer's cleaning does", () => {
+		expect(unreadCharacters("inter\u0007national report\tsummary", dir)).toBe(0);
+	});
+
+	it("can't tell, without throwing, for a tokenizer.json that holds null", () => {
+		const empty = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(join(empty, "tokenizer.json"), "null");
+		expect(unreadCharacters("plain text", empty)).toBeNull();
+	});
+
 	it("ignores characters the tokenizer's cleaning removes", () => {
 		expect(unreadCharacters("international\u202Eization \uE000report \uFFFDsummary", dir)).toBe(0);
 	});

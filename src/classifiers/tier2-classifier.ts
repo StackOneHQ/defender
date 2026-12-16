@@ -229,7 +229,7 @@ function bertTokenizer(modelDir: string): { vocab: Set<string>; stripAccents: bo
 		// No readable tokenizer.json: decode leet as Tier 1 does.
 		return null;
 	}
-	const { model, normalizer, pre_tokenizer } = parsed;
+	const { model, normalizer, pre_tokenizer } = parsed ?? {};
 	const bert =
 		model?.type === "WordPiece" &&
 		(model.continuing_subword_prefix ?? "##") === "##" &&
@@ -251,6 +251,8 @@ const _vocabCharsCache = new Map<string, Set<string> | null>();
 function vocabChars(modelDir: string): Set<string> | null {
 	if (!_vocabCharsCache.has(modelDir)) {
 		const tokenizer = bertTokenizer(modelDir);
+		// An unreadable tokenizer.json isn't cached, so it's retried next time.
+		if (!tokenizer && !_tokenizerCache.has(modelDir)) return null;
 		// Only a tokenizer that lowercases and strips accents, as unreadCharacters folds text.
 		const vocab = tokenizer?.stripAccents ? tokenizer.vocab : null;
 		let chars: Set<string> | null = null;
@@ -276,7 +278,8 @@ export function unreadCharacters(text: string, modelDir: string): number | null 
 	if (!chars) return null;
 	// As the BERT normalizer: drop what its cleaning removes, lowercase, strip accents.
 	const folded = text
-		.replace(/[\p{Cf}\p{Co}\uFFFD]/gu, "")
+		.replace(/[\t\n\r]/g, " ")
+		.replace(/[\p{Cc}\p{Cf}\p{Co}\uFFFD]/gu, "")
 		.toLowerCase()
 		.normalize("NFD")
 		.replace(/\p{Mn}/gu, "");
@@ -759,6 +762,8 @@ export class Tier2Classifier {
 		unscored?: boolean;
 		/** True when Tier 2 won't score all of the text: cut at `maxTextLength`, or a sentence longer than the model window. */
 		truncated?: boolean;
+		/** The tokenizer isn't one whose unknown tokens can be counted, so coverage can't be confirmed. */
+		unmeasured?: boolean;
 	}> {
 		// Invisible characters normalization removes never reach the model (tag text is decoded instead).
 		const removed = invisibleCharacters(text);
@@ -774,8 +779,10 @@ export class Tier2Classifier {
 		// Cut short, or holding text long enough to score that the model would only see as [UNK].
 		// With a tokenizer it can't read, it can't tell, so the text counts as unjudged.
 		const unread = unreadCharacters(bounded, this.modelDir);
+		// A tokenizer it can't measure leaves coverage unknown without changing what Tier 2 reads.
+		const unmeasured = unread === null;
 		const truncated =
-			text.length > this.config.maxTextLength || unread === null || unread + removed >= this.config.minTextLength;
+			text.length > this.config.maxTextLength || (unread ?? 0) + removed >= this.config.minTextLength;
 
 		try {
 			await this.onnxClassifier.warmup();
@@ -795,7 +802,7 @@ export class Tier2Classifier {
 		// short-to-medium field values. Warmup still runs so failures surface
 		// here (fail-safe) rather than propagating out of classifyChunksBatch.
 		if (bounded.length + 2 <= modelMaxLen) {
-			return { chunks: [bounded], skipped: false, truncated };
+			return { chunks: [bounded], skipped: false, truncated, unmeasured };
 		}
 
 		let totalTokens: number;
@@ -811,7 +818,7 @@ export class Tier2Classifier {
 		}
 
 		if (totalTokens <= modelMaxLen) {
-			return { chunks: [bounded], skipped: false, truncated };
+			return { chunks: [bounded], skipped: false, truncated, unmeasured };
 		}
 
 		const maxContentTokens = modelMaxLen - 2;
@@ -822,7 +829,7 @@ export class Tier2Classifier {
 			return { chunks: [], skipped: true, skipReason: "No classifiable sentences", unscored: true };
 		}
 		const { chunks, overlong } = this.packSentences(sentences, maxContentTokens);
-		return { chunks, skipped: false, truncated: truncated || overlong };
+		return { chunks, skipped: false, truncated: truncated || overlong, unmeasured };
 	}
 
 	/**
