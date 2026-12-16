@@ -228,6 +228,46 @@ function wordPieceVocab(modelDir: string): Set<string> | null {
 	return _vocabCache.get(modelDir) ?? null;
 }
 
+// Characters the WordPiece vocabulary can spell, alone or as a continuation.
+const _vocabCharsCache = new Map<string, Set<string> | null>();
+
+function vocabChars(modelDir: string): Set<string> | null {
+	if (!_vocabCharsCache.has(modelDir)) {
+		const vocab = wordPieceVocab(modelDir);
+		let chars: Set<string> | null = null;
+		if (vocab) {
+			chars = new Set();
+			for (const token of vocab) {
+				const piece = token.startsWith("##") ? token.slice(2) : token;
+				if (Array.from(piece).length === 1) chars.add(piece);
+			}
+		}
+		_vocabCharsCache.set(modelDir, chars);
+	}
+	return _vocabCharsCache.get(modelDir) ?? null;
+}
+
+/**
+ * How many characters of `text` the model would receive only as [UNK]: words (split as the BERT
+ * pre-tokenizer splits them) holding a character the vocabulary can't spell, or over 100 characters.
+ * Null when the tokenizer isn't BERT-style WordPiece, so it can't be told.
+ */
+export function unreadCharacters(text: string, modelDir: string): number | null {
+	const chars = vocabChars(modelDir);
+	if (!chars) return null;
+	const folded = text
+		.toLowerCase()
+		.normalize("NFD")
+		.replace(/\p{Mn}/gu, "");
+	let unread = 0;
+	for (const word of folded.split(/\s+|([\p{P}\p{S}]|[\u3400-\u9fff\uf900-\ufaff])/u)) {
+		if (!word) continue;
+		const letters = Array.from(word);
+		if (letters.length > 100 || letters.some((c) => !chars.has(c))) unread += letters.length;
+	}
+	return unread;
+}
+
 /**
  * How many WordPiece tokens the model's tokenizer splits a word into: lowercased, punctuation
  * split off, greedy longest match. A word it can't split (or over 100 chars) is one unknown token.
@@ -688,8 +728,11 @@ export class Tier2Classifier {
 			return { chunks: [], skipped: true, skipReason: "Text below minTextLength" };
 		}
 		const modelMaxLen = this.onnxClassifier.getMaxLength();
-		const truncated = text.length > this.config.maxTextLength;
-		const bounded = truncated ? text.slice(0, this.config.maxTextLength) : text;
+		const bounded = text.length > this.config.maxTextLength ? text.slice(0, this.config.maxTextLength) : text;
+		// Cut short, or holding text long enough to score that the model would only see as [UNK].
+		const truncated =
+			text.length > this.config.maxTextLength ||
+			(unreadCharacters(bounded, this.modelDir) ?? 0) >= this.config.minTextLength;
 
 		try {
 			await this.onnxClassifier.warmup();

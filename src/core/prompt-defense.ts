@@ -17,7 +17,7 @@ import {
 import { getDefaultTier3Provider, isGenericLlmProvider } from "../classifiers/tier3-orchestrator";
 import { createConfig, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH, MAX_TRAVERSAL_DEPTH } from "../config";
 import { decodeAllLevels } from "../sanitizers/encoding-detector";
-import { getDefaultPredictor, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
+import { getDefaultPredictor, type SfePredictor, sfePreprocessFor } from "../sfe/preprocess";
 import type {
 	DataBoundary,
 	PromptDefenseConfig,
@@ -2448,11 +2448,7 @@ export class PromptDefense {
 			try {
 				const predictor = this.sfeCustomPredictor ?? (await getDefaultPredictor());
 				if (predictor) {
-					const pre = await sfePreprocess(value, {
-						predictor,
-						threshold: this.sfeThreshold,
-						stringsOnly: true,
-					});
+					const pre = await sfePreprocessFor(value, { predictor, threshold: this.sfeThreshold }, true);
 					sfeFilteredValue = pre.filtered;
 					fieldsDropped = pre.dropped;
 					if (pre.truncatedAtDepth) depthFlag.hit = true;
@@ -2576,8 +2572,8 @@ export class PromptDefense {
 					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag, outside).filter(
 						(s) => s.length > 0,
 					);
-					// Spaced text outside tier2Fields wasn't given to Tier 2; a single token counts as read.
-					if (outside.some((t) => /\s/.test(t.trim()))) unjudged.add("outside tier2Fields");
+					// Text outside tier2Fields wasn't given to Tier 2.
+					if (outside.some((t) => t.length > 0)) unjudged.add("outside tier2Fields");
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;

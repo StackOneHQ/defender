@@ -343,11 +343,6 @@ export interface SfePreprocessOptions {
 	predictor?: SfePredictor;
 	/** Drop threshold: drop a field if P(drop) ≥ threshold. Default 0.5. */
 	threshold?: number;
-	/**
-	 * @internal For a copy only read for its strings: keep `__proto__`, `constructor` and
-	 * `prototype` fields as own properties, and values a string walk can't read by reference.
-	 */
-	stringsOnly?: boolean;
 }
 
 export interface SfePreprocessResult<T> {
@@ -368,6 +363,18 @@ export interface SfePreprocessResult<T> {
  * fields to match.
  */
 export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions = {}): Promise<SfePreprocessResult<T>> {
+	return sfePreprocessFor(value, options, false);
+}
+
+/**
+ * sfePreprocess for a copy only read for its strings (`stringsOnly`): `__proto__`, `constructor`
+ * and `prototype` fields stay as own properties, and values a string walk can't read by reference.
+ */
+export async function sfePreprocessFor<T>(
+	value: T,
+	options: SfePreprocessOptions,
+	stringsOnly: boolean,
+): Promise<SfePreprocessResult<T>> {
 	// Bare primitives have no fields to classify — pass through unchanged.
 	// SFE operates at the field level; there's no meaningful preprocessing
 	// for a standalone string/number/boolean/null/undefined.
@@ -383,7 +390,7 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	const threshold = options.threshold ?? 0.5;
 
 	const depthFlag = { hit: false };
-	const keepKeys = options.stringsOnly === true;
+	const keepKeys = stringsOnly;
 	const fields = extractFields(value, depthFlag, keepKeys ? isUnreadable : undefined);
 	const candidates = fields.filter((f) => f.valueType === "string" || f.valueType === "null");
 	if (candidates.length === 0) {

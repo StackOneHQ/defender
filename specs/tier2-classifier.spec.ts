@@ -7,10 +7,23 @@ import {
 	countWordPieces,
 	createTier2Classifier,
 	normalizeForClassification,
+	unreadCharacters,
 } from "../src/classifiers/tier2-classifier";
 
 describe("#Tier2Classifier", () => {
 	describe(".prepareChunks", () => {
+		it("marks text the model would only see as unknown tokens as cut", async () => {
+			const classifier = createTier2Classifier();
+			const thai = await classifier.prepareChunks(
+				"Meeting notes. การประชุมวางแผนรายไตรมาสพูดถึงการจ้างงานและงบประมาณ",
+			);
+			const english = await classifier.prepareChunks(
+				"Meeting notes. The quarterly planning meeting covered hiring.",
+			);
+			expect(thai.truncated).toBe(true);
+			expect(english.truncated).toBeFalsy();
+		});
+
 		it("marks a long text with no sentence long enough to score as unscored", async () => {
 			const classifier = createTier2Classifier();
 			const result = await classifier.prepareChunks("Go on. Do so. ".repeat(120));
@@ -450,5 +463,26 @@ describe("countWordPieces", () => {
 
 	it("counts a word over 100 chars as one unknown token", () => {
 		expect(countWordPieces("a1".repeat(60), vocab)).toBe(1);
+	});
+});
+
+describe("unreadCharacters", () => {
+	const dir = getDefaultModelPath();
+
+	it("counts characters in words the vocabulary can't spell, however much readable text surrounds them", () => {
+		const unreadable = "การประชุมวางแผน";
+		const alone = unreadCharacters(unreadable, dir) ?? 0;
+		expect(alone).toBeGreaterThanOrEqual(10);
+		expect(unreadCharacters(`${"Plenty of readable English text. ".repeat(50)}${unreadable}`, dir)).toBe(alone);
+	});
+
+	it("counts nothing in English and punctuation", () => {
+		expect(unreadCharacters("The quarterly planning meeting covered hiring, budgets and the roadmap.", dir)).toBe(
+			0,
+		);
+	});
+
+	it("counts a word over 100 characters", () => {
+		expect(unreadCharacters("a".repeat(120), dir)).toBe(120);
 	});
 });

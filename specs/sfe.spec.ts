@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { FastText } from "fasttext.wasm";
 import { describe, expect, it } from "vitest";
 import { createPromptDefense, type SfePredictor, sfePreprocess } from "../src";
-import { getDefaultSfeModelPath } from "../src/sfe/preprocess";
+import { getDefaultSfeModelPath, sfePreprocessFor } from "../src/sfe/preprocess";
 
 /**
  * Deterministic mock predictor, no dependency on `fasttext.wasm`. The text is
@@ -198,10 +198,7 @@ describe("SFE preprocessor", () => {
 
 		it("keeps them by reference for a strings-only copy", async () => {
 			const held = new Record_();
-			const result = await sfePreprocess(
-				{ id: "rec_1", held },
-				{ predictor: mockPredictor(), stringsOnly: true },
-			);
+			const result = await sfePreprocessFor({ id: "rec_1", held }, { predictor: mockPredictor() }, true);
 			expect((result.filtered as { held: unknown }).held).toBe(held);
 		});
 
@@ -215,10 +212,7 @@ describe("SFE preprocessor", () => {
 		});
 
 		it("keeps them as own fields, touching no prototype, when asked to", async () => {
-			const result = await sfePreprocess(withDangerousKeys(), {
-				predictor: mockPredictor(),
-				stringsOnly: true,
-			});
+			const result = await sfePreprocessFor(withDangerousKeys(), { predictor: mockPredictor() }, true);
 			const filtered = result.filtered as Record<string, unknown>;
 			expect(Object.getPrototypeOf(filtered)).toBe(Object.prototype);
 			expect(Object.keys(filtered).sort()).toEqual(["__proto__", "constructor", "prototype"]);
