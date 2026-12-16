@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.9](https://github.com/StackOneHQ/defender/compare/defender-v0.9.8...defender-v0.9.9) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ENG-5098:** count SFE-dropped fields as judged when reporting flaggedAt ([#170](https://github.com/StackOneHQ/defender/issues/170)) ([a489801](https://github.com/StackOneHQ/defender/commit/a489801a114b4a9630c060c4914ee69ee731fbcf))
+
 ## [0.9.8](https://github.com/StackOneHQ/defender/compare/defender-v0.9.7...defender-v0.9.8) (2026-12-15)
 
 

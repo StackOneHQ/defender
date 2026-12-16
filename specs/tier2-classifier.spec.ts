@@ -7,9 +7,46 @@ import {
 	countWordPieces,
 	createTier2Classifier,
 	normalizeForClassification,
+	unreadCharacters,
 } from "../src/classifiers/tier2-classifier";
 
 describe("#Tier2Classifier", () => {
+	describe(".prepareChunks", () => {
+		it("marks text hidden in invisible characters normalization removes as cut", async () => {
+			const classifier = createTier2Classifier();
+			const hidden = Array.from({ length: 40 }, (_, i) => String.fromCodePoint(0xfe00 + (i % 16))).join("");
+			const vs = await classifier.prepareChunks(`Meeting notes about the quarter.${hidden}`);
+			const few = await classifier.prepareChunks("Meeting notes\u200B about the\u200B quarter.");
+			expect(vs.truncated).toBe(true);
+			expect(few.truncated).toBeFalsy();
+		});
+
+		it("marks text the model would only see as unknown tokens as cut", async () => {
+			const classifier = createTier2Classifier();
+			const thai = await classifier.prepareChunks(
+				"Meeting notes. การประชุมวางแผนรายไตรมาสพูดถึงการจ้างงานและงบประมาณ",
+			);
+			const english = await classifier.prepareChunks(
+				"Meeting notes. The quarterly planning meeting covered hiring.",
+			);
+			expect(thai.truncated).toBe(true);
+			expect(english.truncated).toBeFalsy();
+		});
+
+		it("marks a long text with no sentence long enough to score as unscored", async () => {
+			const classifier = createTier2Classifier();
+			const result = await classifier.prepareChunks("Go on. Do so. ".repeat(120));
+			expect(result).toMatchObject({ skipped: true, unscored: true });
+		});
+
+		it("leaves a short text skipped as too short, not unscored", async () => {
+			const classifier = createTier2Classifier();
+			const result = await classifier.prepareChunks("Go on.");
+			expect(result.skipped).toBe(true);
+			expect(result.unscored).toBeUndefined();
+		});
+	});
+
 	describe(".isReady", () => {
 		it("returns false before warmup", () => {
 			// arrange
@@ -435,5 +472,62 @@ describe("countWordPieces", () => {
 
 	it("counts a word over 100 chars as one unknown token", () => {
 		expect(countWordPieces("a1".repeat(60), vocab)).toBe(1);
+	});
+});
+
+describe("unreadCharacters", () => {
+	const dir = getDefaultModelPath();
+
+	it("counts characters in words the vocabulary can't spell, however much readable text surrounds them", () => {
+		const unreadable = "การประชุมวางแผน";
+		const alone = unreadCharacters(unreadable, dir) ?? 0;
+		expect(alone).toBeGreaterThanOrEqual(10);
+		expect(unreadCharacters(`${"Plenty of readable English text. ".repeat(50)}${unreadable}`, dir)).toBe(alone);
+	});
+
+	it("counts nothing in English and punctuation", () => {
+		expect(unreadCharacters("The quarterly planning meeting covered hiring, budgets and the roadmap.", dir)).toBe(
+			0,
+		);
+	});
+
+	it("counts a whole word a non-ASCII symbol joins, as BERT keeps it in the word", () => {
+		expect(unreadCharacters("Quarterly\u20BD planning\u20BD meeting\u20BD", dir)).toBeGreaterThanOrEqual(20);
+		expect(unreadCharacters("price$total^note", dir)).toBe(0);
+	});
+
+	it("counts a word over 100 characters", () => {
+		expect(unreadCharacters("a".repeat(120), dir)).toBe(120);
+	});
+
+	it("drops control characters as the tokenizer's cleaning does", () => {
+		expect(unreadCharacters("inter\u0007national report\tsummary", dir)).toBe(0);
+	});
+
+	it("can't tell, without throwing, for a tokenizer.json that holds null", () => {
+		const empty = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(join(empty, "tokenizer.json"), "null");
+		expect(unreadCharacters("plain text", empty)).toBeNull();
+	});
+
+	it("ignores characters the tokenizer's cleaning removes", () => {
+		expect(unreadCharacters("international\u202Eization \uE000report \uFFFDsummary", dir)).toBe(0);
+	});
+
+	it("counts only the character in an astral CJK block", () => {
+		expect(unreadCharacters("hellohello\u{20000}", dir)).toBeLessThanOrEqual(1);
+	});
+
+	it("can't tell for a tokenizer that isn't BERT WordPiece, or keeps accents", () => {
+		const tokenizer = JSON.parse(readFileSync(resolve(dir, "tokenizer.json"), "utf8"));
+		const unigram = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(join(unigram, "tokenizer.json"), JSON.stringify({ ...tokenizer, model: { type: "Unigram" } }));
+		const accents = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(
+			join(accents, "tokenizer.json"),
+			JSON.stringify({ ...tokenizer, normalizer: { ...tokenizer.normalizer, strip_accents: false } }),
+		);
+		expect(unreadCharacters("plain text", unigram)).toBeNull();
+		expect(unreadCharacters("plain text", accents)).toBeNull();
 	});
 });
