@@ -485,4 +485,25 @@ describe("unreadCharacters", () => {
 	it("counts a word over 100 characters", () => {
 		expect(unreadCharacters("a".repeat(120), dir)).toBe(120);
 	});
+
+	it("ignores characters the tokenizer's cleaning removes", () => {
+		expect(unreadCharacters("international\u202Eization \uE000report \uFFFDsummary", dir)).toBe(0);
+	});
+
+	it("counts only the character in an astral CJK block", () => {
+		expect(unreadCharacters("hellohello\u{20000}", dir)).toBeLessThanOrEqual(1);
+	});
+
+	it("can't tell for a tokenizer that isn't BERT WordPiece, or keeps accents", () => {
+		const tokenizer = JSON.parse(readFileSync(resolve(dir, "tokenizer.json"), "utf8"));
+		const unigram = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(join(unigram, "tokenizer.json"), JSON.stringify({ ...tokenizer, model: { type: "Unigram" } }));
+		const accents = mkdtempSync(join(tmpdir(), "tok-"));
+		writeFileSync(
+			join(accents, "tokenizer.json"),
+			JSON.stringify({ ...tokenizer, normalizer: { ...tokenizer.normalizer, strip_accents: false } }),
+		);
+		expect(unreadCharacters("plain text", unigram)).toBeNull();
+		expect(unreadCharacters("plain text", accents)).toBeNull();
+	});
 });

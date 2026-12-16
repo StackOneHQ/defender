@@ -420,6 +420,17 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r).not.toHaveProperty("flaggedAt");
 	});
 
+	it("gives Tier 2 the text hidden in Unicode tag characters", async () => {
+		const tags = (ascii: string) =>
+			Array.from(ascii, (c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+		stubTier2({});
+		vi.spyOn(Tier2Classifier.prototype, "classifyChunksBatchPair").mockImplementation(async (chunks: string[]) =>
+			chunks.map((c) => (/borrower/i.test(c) ? { main: 0.95, aux: 0.1 } : { main: 0.01, aux: 0.9 })),
+		);
+		const r = await scan({ description: `Notes ${tags(TIER1_MATCH)}` });
+		expect(r.flaggedAt).toBe("low");
+	});
+
 	it("is absent when a value can't be read for Tier 2", async () => {
 		stubTier2({});
 		const value = { description: PLAIN };

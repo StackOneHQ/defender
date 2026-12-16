@@ -203,29 +203,46 @@ export const DEFAULT_TIER2_CLASSIFIER_CONFIG: Tier2ClassifierConfig = {
  * WordPiece vocabulary per model directory, read from its `tokenizer.json` once. `null` unless the
  * tokenizer is BERT-style WordPiece, the one `countWordPieces` mirrors: the leet gate is then skipped.
  */
-const _vocabCache = new Map<string, Set<string> | null>();
-
 function wordPieceVocab(modelDir: string): Set<string> | null {
-	if (!_vocabCache.has(modelDir)) {
-		let vocab: Set<string> | null = null;
-		try {
-			const { model, normalizer, pre_tokenizer } = JSON.parse(
-				readFileSync(resolve(modelDir, "tokenizer.json"), "utf8"),
-			);
-			const bert =
-				model?.type === "WordPiece" &&
-				(model.continuing_subword_prefix ?? "##") === "##" &&
-				(model.max_input_chars_per_word ?? 100) === 100 &&
-				normalizer?.type === "BertNormalizer" &&
-				normalizer.lowercase === true &&
-				pre_tokenizer?.type === "BertPreTokenizer";
-			if (bert) vocab = new Set(Object.keys(model.vocab));
-		} catch {
-			// No readable tokenizer.json: decode leet as Tier 1 does.
-		}
-		_vocabCache.set(modelDir, vocab);
+	return bertTokenizer(modelDir)?.vocab ?? null;
+}
+
+// A BERT-style WordPiece tokenizer's vocabulary, and whether it strips accents. An unreadable
+// tokenizer.json isn't cached, so a transient read error is retried.
+const _tokenizerCache = new Map<string, { vocab: Set<string>; stripAccents: boolean } | null>();
+
+function bertTokenizer(modelDir: string): { vocab: Set<string>; stripAccents: boolean } | null {
+	if (_tokenizerCache.has(modelDir)) return _tokenizerCache.get(modelDir) ?? null;
+	let parsed: {
+		model?: {
+			type?: string;
+			continuing_subword_prefix?: string;
+			max_input_chars_per_word?: number;
+			vocab?: object;
+		};
+		normalizer?: { type?: string; lowercase?: boolean; strip_accents?: boolean | null };
+		pre_tokenizer?: { type?: string };
+	};
+	try {
+		parsed = JSON.parse(readFileSync(resolve(modelDir, "tokenizer.json"), "utf8"));
+	} catch {
+		// No readable tokenizer.json: decode leet as Tier 1 does.
+		return null;
 	}
-	return _vocabCache.get(modelDir) ?? null;
+	const { model, normalizer, pre_tokenizer } = parsed;
+	const bert =
+		model?.type === "WordPiece" &&
+		(model.continuing_subword_prefix ?? "##") === "##" &&
+		(model.max_input_chars_per_word ?? 100) === 100 &&
+		normalizer?.type === "BertNormalizer" &&
+		normalizer.lowercase === true &&
+		pre_tokenizer?.type === "BertPreTokenizer";
+	const info =
+		bert && model.vocab
+			? { vocab: new Set<string>(Object.keys(model.vocab)), stripAccents: normalizer.strip_accents !== false }
+			: null;
+	_tokenizerCache.set(modelDir, info);
+	return info;
 }
 
 // Characters the WordPiece vocabulary can spell, alone or as a continuation.
@@ -233,7 +250,9 @@ const _vocabCharsCache = new Map<string, Set<string> | null>();
 
 function vocabChars(modelDir: string): Set<string> | null {
 	if (!_vocabCharsCache.has(modelDir)) {
-		const vocab = wordPieceVocab(modelDir);
+		const tokenizer = bertTokenizer(modelDir);
+		// Only a tokenizer that lowercases and strips accents, as unreadCharacters folds text.
+		const vocab = tokenizer?.stripAccents ? tokenizer.vocab : null;
 		let chars: Set<string> | null = null;
 		if (vocab) {
 			chars = new Set();
@@ -250,17 +269,22 @@ function vocabChars(modelDir: string): Set<string> | null {
 /**
  * How many characters of `text` the model would receive only as [UNK]: words (split as the BERT
  * pre-tokenizer splits them) holding a character the vocabulary can't spell, or over 100 characters.
- * Null when the tokenizer isn't BERT-style WordPiece, so it can't be told.
+ * Null when the tokenizer isn't BERT-style WordPiece that strips accents, so it can't be told.
  */
 export function unreadCharacters(text: string, modelDir: string): number | null {
 	const chars = vocabChars(modelDir);
 	if (!chars) return null;
+	// As the BERT normalizer: drop what its cleaning removes, lowercase, strip accents.
 	const folded = text
+		.replace(/[\p{Cf}\p{Co}\uFFFD]/gu, "")
 		.toLowerCase()
 		.normalize("NFD")
 		.replace(/\p{Mn}/gu, "");
 	let unread = 0;
-	for (const word of folded.split(/\s+|([\p{P}\p{S}]|[\u3400-\u9fff\uf900-\ufaff])/u)) {
+	const words = folded.split(
+		/\s+|([\p{P}\p{S}]|[\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2A6DF}\u{2A700}-\u{2CEAF}\u{2F800}-\u{2FA1F}])/u,
+	);
+	for (const word of words) {
 		if (!word) continue;
 		const letters = Array.from(word);
 		if (letters.length > 100 || letters.some((c) => !chars.has(c))) unread += letters.length;
@@ -730,9 +754,10 @@ export class Tier2Classifier {
 		const modelMaxLen = this.onnxClassifier.getMaxLength();
 		const bounded = text.length > this.config.maxTextLength ? text.slice(0, this.config.maxTextLength) : text;
 		// Cut short, or holding text long enough to score that the model would only see as [UNK].
+		// With a tokenizer it can't read, it can't tell, so the text counts as unjudged.
+		const unread = unreadCharacters(bounded, this.modelDir);
 		const truncated =
-			text.length > this.config.maxTextLength ||
-			(unreadCharacters(bounded, this.modelDir) ?? 0) >= this.config.minTextLength;
+			text.length > this.config.maxTextLength || unread === null || unread >= this.config.minTextLength;
 
 		try {
 			await this.onnxClassifier.warmup();
