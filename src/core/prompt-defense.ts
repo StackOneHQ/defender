@@ -257,6 +257,7 @@ function extractStrings(
 	fields: string[] | undefined,
 	depthFlag: { hit: boolean },
 	unreadFlag: { hit: boolean },
+	outside?: string[],
 ): string[] {
 	const strings: string[] = [];
 
@@ -269,7 +270,7 @@ function extractStrings(
 		if (typeof value === "string") {
 			strings.push(value);
 		} else if (Array.isArray(value)) {
-			for (const item of value) collectAll(item, depth + 1);
+			for (let i = 0; i < value.length; i++) collectAll(value[i], depth + 1);
 		} else if (value && typeof value === "object") {
 			for (const v of Object.values(value)) collectAll(v, depth + 1);
 		}
@@ -295,8 +296,10 @@ function extractStrings(
 			return;
 		}
 		if (isUnreadable(value)) unreadFlag.hit = true;
-		if (Array.isArray(value)) {
-			for (const item of value) traverse(item, depth + 1);
+		if (typeof value === "string") {
+			outside?.push(value);
+		} else if (Array.isArray(value)) {
+			for (let i = 0; i < value.length; i++) traverse(value[i], depth + 1);
 		} else if (value && typeof value === "object") {
 			for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
 				if (fieldSet.has(k)) {
@@ -306,8 +309,7 @@ function extractStrings(
 				}
 			}
 		}
-		// Strings under non-matching keys are intentionally skipped —
-		// only strings under matching field names are collected.
+		// Strings under non-matching keys aren't collected for Tier 2; `outside` reports them.
 	}
 
 	traverse(obj, 0);
@@ -2570,16 +2572,15 @@ export class PromptDefense {
 				try {
 					// extractStrings walks non-plain objects too (unlike sanitize), so a throwing
 					// getter can surface here even when Tier 1 passed. Un-analyzable → payloadError.
-					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag).filter(
+					const outside: string[] = [];
+					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag, outside).filter(
 						(s) => s.length > 0,
 					);
+					// Spaced text outside tier2Fields wasn't given to Tier 2; a single token counts as read.
+					if (outside.some((t) => /\s/.test(t.trim()))) unjudged.add("outside tier2Fields");
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;
-					if (fieldsForTier2?.length) {
-						const all = extractStrings(sfeFilteredValue, undefined, { hit: false }, { hit: false });
-						if (all.filter((t) => t.length > 0).length > extracted) unjudged.add("outside tier2Fields");
-					}
 					for (let i = 0; i < extracted; i++) {
 						origin.push(i);
 						const head = strings[i].slice(0, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH);

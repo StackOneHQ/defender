@@ -201,6 +201,24 @@ describe("flaggedAt when Tier 2 has nothing to score", () => {
 		expect(r.flaggedAt).toBeNull();
 	});
 
+	it("is null when only machine tokens lie outside tier2Fields", async () => {
+		stubTier2({});
+		const r = await createPromptDefense({
+			blockHighRisk: true,
+			tier2Fields: ["notes"],
+			tier2Config: { levels: LEVELS },
+		}).defendToolResult({ id: "rec_8f2a91", notes: PLAIN }, "generic_get_record");
+		expect(r.flaggedAt).toBeNull();
+	});
+
+	it("scores items an array's own iterator would skip", async () => {
+		stubTier2({ [PLAIN]: [0.95, 0.1] });
+		const items: string[] = [PLAIN];
+		Object.defineProperty(items, Symbol.iterator, { value: function* () {} });
+		const r = await scan({ items });
+		expect(r.flaggedAt).toBe("low");
+	});
+
 	it("is absent when text lies outside tier2Fields", async () => {
 		stubTier2({});
 		const r = await createPromptDefense({
