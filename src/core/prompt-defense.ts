@@ -17,7 +17,7 @@ import {
 import { getDefaultTier3Provider, isGenericLlmProvider } from "../classifiers/tier3-orchestrator";
 import { createConfig, DEFAULT_MAX_FIELD_ANALYSIS_LENGTH, MAX_TRAVERSAL_DEPTH } from "../config";
 import { decodeAllLevels } from "../sanitizers/encoding-detector";
-import { getDefaultPredictor, type SfePredictor, sfePreprocess } from "../sfe/preprocess";
+import { getDefaultPredictor, type SfePredictor, sfePreprocessFor } from "../sfe/preprocess";
 import type {
 	DataBoundary,
 	PromptDefenseConfig,
@@ -38,6 +38,7 @@ import { estimateSize } from "../utils/structure";
 import { countOf, phraseKey, safeEnd, safeStart, truncate } from "../utils/text";
 import { cleanHighRiskContent } from "./sentence-cleaner";
 import { createToolResultSanitizer, type ToolResultSanitizer } from "./tool-result-sanitizer";
+import { isUnreadable } from "./unreadable";
 
 /**
  * How defender decides which tiers run on each call.
@@ -141,9 +142,9 @@ export interface DefenseResult {
 	tier2MultiheadBlocked?: boolean;
 	/**
 	 * With `tier2Config.levels`: the most lenient level at which Tier 1 or Tier 2 flags this result
-	 * (a counted Tier 1 threat is "low"). `null` only when every string was scored or too short to score
-	 * and nothing was dropped or unreadable before Tier 2. Otherwise absent unless something flagged, and
-	 * always absent in `tier3_only`. Independent of `allowed`.
+	 * (a counted Tier 1 threat is "low"). `null` only when Tier 2 judged all the text it reads, with
+	 * SFE drops counted as judged. Absent when some went unjudged, unless something flagged, and in
+	 * `tier3_only`. Independent of `allowed`.
 	 */
 	flaggedAt?: ProtectionLevel | null;
 	/** Reason Tier 2 was skipped (e.g. "No strings extracted") when tier2Score is undefined */
@@ -245,15 +246,6 @@ export interface DefenseResult {
 	};
 }
 
-/** True for values extractStrings can't fully read: not a primitive, array, or plain object with only enumerable string keys. */
-function isUnreadable(value: unknown): boolean {
-	if (typeof value === "function" || typeof value === "symbol") return true;
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-	const proto = Object.getPrototypeOf(value);
-	if (proto !== Object.prototype && proto !== null) return true;
-	return Reflect.ownKeys(value).length !== Object.keys(value).length;
-}
-
 /**
  * Recursively extract all string values from an object.
  * When `fields` is provided, only strings under matching field keys are collected;
@@ -265,6 +257,7 @@ function extractStrings(
 	fields: string[] | undefined,
 	depthFlag: { hit: boolean },
 	unreadFlag: { hit: boolean },
+	outside?: string[],
 ): string[] {
 	const strings: string[] = [];
 
@@ -277,7 +270,7 @@ function extractStrings(
 		if (typeof value === "string") {
 			strings.push(value);
 		} else if (Array.isArray(value)) {
-			for (const item of value) collectAll(item, depth + 1);
+			for (let i = 0; i < value.length; i++) collectAll(value[i], depth + 1);
 		} else if (value && typeof value === "object") {
 			for (const v of Object.values(value)) collectAll(v, depth + 1);
 		}
@@ -303,8 +296,10 @@ function extractStrings(
 			return;
 		}
 		if (isUnreadable(value)) unreadFlag.hit = true;
-		if (Array.isArray(value)) {
-			for (const item of value) traverse(item, depth + 1);
+		if (typeof value === "string") {
+			outside?.push(value);
+		} else if (Array.isArray(value)) {
+			for (let i = 0; i < value.length; i++) traverse(value[i], depth + 1);
 		} else if (value && typeof value === "object") {
 			for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
 				if (fieldSet.has(k)) {
@@ -314,8 +309,7 @@ function extractStrings(
 				}
 			}
 		}
-		// Strings under non-matching keys are intentionally skipped —
-		// only strings under matching field names are collected.
+		// Strings under non-matching keys aren't collected for Tier 2; `outside` reports them.
 	}
 
 	traverse(obj, 0);
@@ -2454,10 +2448,7 @@ export class PromptDefense {
 			try {
 				const predictor = this.sfeCustomPredictor ?? (await getDefaultPredictor());
 				if (predictor) {
-					const pre = await sfePreprocess(value, {
-						predictor,
-						threshold: this.sfeThreshold,
-					});
+					const pre = await sfePreprocessFor(value, { predictor, threshold: this.sfeThreshold }, true);
 					sfeFilteredValue = pre.filtered;
 					fieldsDropped = pre.dropped;
 					if (pre.truncatedAtDepth) depthFlag.hit = true;
@@ -2539,8 +2530,8 @@ export class PromptDefense {
 		let tier2PairsScored = false;
 		// Tier 2 ran but had no text to score, so nothing flags at any level.
 		let tier2NothingToScore = false;
-		// A string's prepareChunks failed, so its text went unscored.
-		let tier2SkipFailed = false;
+		// Why some text wasn't judged by Tier 2. `flaggedAt` is null only when this stays empty.
+		const unjudged = new Set<"failed" | "cut" | "limit" | "unreadable" | "outside tier2Fields">();
 		const unreadFlag = { hit: false };
 		const levels = this.levels;
 
@@ -2577,9 +2568,12 @@ export class PromptDefense {
 				try {
 					// extractStrings walks non-plain objects too (unlike sanitize), so a throwing
 					// getter can surface here even when Tier 1 passed. Un-analyzable → payloadError.
-					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag).filter(
+					const outside: string[] = [];
+					strings = extractStrings(sfeFilteredValue, fieldsForTier2, depthFlag, unreadFlag, outside).filter(
 						(s) => s.length > 0,
 					);
+					// Text outside tier2Fields wasn't given to Tier 2.
+					if (outside.some((t) => t.length > 0)) unjudged.add("outside tier2Fields");
 					// Tier 2 also scores decoded text (base64, hex, ROT13…), decoded from the same head
 					// Tier 1 decodes, so the texts match.
 					const extracted = strings.length;
@@ -2603,6 +2597,7 @@ export class PromptDefense {
 					}
 				} catch (err) {
 					payloadError = true;
+					unjudged.add("unreadable");
 					tier2SkipReason = `Tier 2 extraction error: ${describeError(err)}`;
 				}
 			}
@@ -2636,7 +2631,8 @@ export class PromptDefense {
 				for (const prep of preps) {
 					if (prep.skipped) {
 						if (prep.skipReason) skipReasons.add(prep.skipReason);
-						if (prep.failed) tier2SkipFailed = true;
+						if (prep.failed) unjudged.add("failed");
+						else if (prep.unscored) unjudged.add("cut");
 						stringRanges.push({ start: -1, end: -1 });
 						continue;
 					}
@@ -2707,6 +2703,7 @@ export class PromptDefense {
 							allScores = dedupeIndex.map((u) => uniqueScores[u]);
 						}
 					} catch (err) {
+						unjudged.add("failed");
 						tier2SkipReason = `Inference error: ${describeError(err)}`;
 					}
 					const tAggStart = performance.now();
@@ -2734,6 +2731,9 @@ export class PromptDefense {
 							if (start < 0) continue;
 							// Read in full: nothing cut off, and no chunk zeroed by the degeneracy guard.
 							let fullyRead = !preps[i].truncated;
+							if (!fullyRead || preps[i].unmeasured) unjudged.add("cut");
+							// A degenerate chunk (a few tokens, one dominant) can't phrase an instruction, so it
+							// counts as judged, but Tier 1 matches in it aren't gated on Tier 2.
 							for (let j = start; j < end; j++) if (degenerate.has(dedupeIndex[j])) fullyRead = false;
 							if (fullyRead) {
 								readByTier2.add(strings[i]);
@@ -2745,7 +2745,10 @@ export class PromptDefense {
 							for (let j = start; j < end; j++) {
 								const raw = allScores[j];
 								const safeScore = Number.isFinite(raw) ? raw : 0;
-								if (!Number.isFinite(raw)) tier2NonFinite = true;
+								if (!Number.isFinite(raw)) {
+									tier2NonFinite = true;
+									unjudged.add("failed");
+								}
 								if (safeScore > sMax) {
 									sMax = safeScore;
 									sMaxChunk = allChunks[j] ?? "";
@@ -2756,6 +2759,9 @@ export class PromptDefense {
 								}
 								if (levels && allPairs) {
 									const aux = allPairs[j]?.aux;
+									// A null aux is a degenerate chunk, already counted as cut.
+									if (aux !== null && aux !== undefined && !Number.isFinite(aux))
+										unjudged.add("failed");
 									if (aux !== null && aux !== undefined && Number.isFinite(aux)) {
 										const at = PROTECTION_LEVELS.findIndex(
 											(level) =>
@@ -2914,15 +2920,16 @@ export class PromptDefense {
 			!tier1Gated &&
 			(detections.length > 0 || tier1FlaggedFields.length > 0) &&
 			tier1Index >= riskLevels.indexOf("high");
-		// Text dropped, unreadable or failed before Tier 2 scored it, so `null` can't claim nothing flags.
-		const nothingUnscored =
-			!tier2SkipFailed &&
-			!depthFlag.hit &&
-			!unreadFlag.hit &&
-			fieldsDropped.length === 0 &&
-			sanitized.metadata.analysisTruncated !== true &&
-			!sanitized.metadata.sizeMetrics.depthLimitHit &&
-			!sanitized.metadata.sizeMetrics.sizeLimitHit;
+		// Text cut by a limit or held where Tier 2 can't read it wasn't judged either.
+		if (
+			depthFlag.hit ||
+			sanitized.metadata.analysisTruncated === true ||
+			sanitized.metadata.sizeMetrics.depthLimitHit ||
+			sanitized.metadata.sizeMetrics.sizeLimitHit
+		)
+			unjudged.add("limit");
+		if (unreadFlag.hit) unjudged.add("unreadable");
+		const nothingUnscored = unjudged.size === 0;
 		const flaggedAt: ProtectionLevel | null | undefined = !levels
 			? undefined
 			: tier1Flags
