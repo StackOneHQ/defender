@@ -1,7 +1,8 @@
 name: "Check PR title"
 
 on:
-  pull_request_target:
+  # Only reads the title, so the read-only pull_request token is enough.
+  pull_request:
     types:
       - opened
       - reopened
