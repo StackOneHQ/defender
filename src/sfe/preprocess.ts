@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DANGEROUS_KEYS, MAX_TRAVERSAL_DEPTH } from "../config";
+import { isUnreadable } from "../core/unreadable";
 import { assertNotLfsPointer } from "../utils/lfs";
 
 /** Predicate returned by the FastText classifier for each field. */
@@ -197,6 +198,7 @@ interface Field {
 function extractFields(
 	obj: unknown,
 	depthFlag: { hit: boolean },
+	opaque: (value: unknown) => boolean = () => false,
 	path = "",
 	depth = -1,
 	stackDepth = 0,
@@ -215,15 +217,16 @@ function extractFields(
 	const out: Field[] = [];
 	// Push one at a time, not `out.push(...children)`: a wide payload overflows
 	// the JS argument-count limit and throws. A loop has no such cap.
+	if (opaque(obj)) return out;
 	if (obj !== null && typeof obj === "object" && !Array.isArray(obj)) {
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
 			let child = path ? `${path}.${k}` : k;
 			if (child.length > MAX_PATH_CHARS) child = child.slice(-MAX_PATH_CHARS);
-			for (const f of extractFields(v, depthFlag, child, depth + 1, stackDepth + 1, obj, k)) out.push(f);
+			for (const f of extractFields(v, depthFlag, opaque, child, depth + 1, stackDepth + 1, obj, k)) out.push(f);
 		}
 	} else if (Array.isArray(obj)) {
 		for (let i = 0; i < obj.length; i++) {
-			for (const f of extractFields(obj[i], depthFlag, path, depth, stackDepth + 1, obj, i)) out.push(f);
+			for (const f of extractFields(obj[i], depthFlag, opaque, path, depth, stackDepth + 1, obj, i)) out.push(f);
 		}
 	} else {
 		const vt = valueType(obj);
@@ -274,50 +277,61 @@ function canDrop(value: unknown): boolean {
 
 type DropMap = Map<object, Set<string | number>>;
 
-function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, depth = 0): T {
+function filterDrops<T>(obj: T, drops: DropMap, depthFlag: { hit: boolean }, keepKeys: boolean, depth = 0): T {
 	if (depth > MAX_TRAVERSAL_DEPTH) {
 		depthFlag.hit = true;
 		return obj;
 	}
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (Array.isArray(obj)) {
 		const dropped = drops.get(obj);
 		const out = new Array(obj.length);
 		for (let i = 0; i < obj.length; i++)
-			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, depth + 1);
+			out[i] = dropped?.has(i) ? undefined : filterDrops(obj[i], drops, depthFlag, keepKeys, depth + 1);
 		return out as unknown as T;
 	}
 	if (obj !== null && typeof obj === "object") {
 		const dropped = drops.get(obj);
 		const out: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-			// Skip prototype-pollution-adjacent keys before copying to `{}`.
-			// Mirrors the main sanitizer's DANGEROUS_KEYS treatment.
-			if (DANGEROUS_KEYS.has(k)) continue;
-			out[k] = dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, depth + 1);
-		}
+		for (const [k, v] of Object.entries(obj as Record<string, unknown>))
+			setKey(
+				out,
+				k,
+				dropped?.has(k) ? undefined : filterDrops(v, drops, depthFlag, keepKeys, depth + 1),
+				keepKeys,
+			);
 		return out as unknown as T;
 	}
 	return obj;
 }
 
+// Copies a field into a rebuilt object. `__proto__`, `constructor` and `prototype` are skipped,
+// unless `keepKeys` (stringsOnly) asks for them as own data properties, which touch no prototype.
+function setKey(out: Record<string, unknown>, key: string, value: unknown, keepKeys: boolean): void {
+	if (!DANGEROUS_KEYS.has(key)) out[key] = value;
+	else if (keepKeys) Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 // After filtering leaves to undefined, compact: remove undefined values from
 // objects, and filter undefined from arrays. Keeps the returned structure
 // clean for downstream classification and for the LLM-facing `sanitized` output.
-function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, depth = 0): T {
+function compactUndefined<T>(obj: T, depthFlag: { hit: boolean }, keepKeys: boolean, depth = 0): T {
 	if (depth > MAX_TRAVERSAL_DEPTH) {
 		depthFlag.hit = true;
 		return obj;
 	}
+	if (keepKeys && isUnreadable(obj)) return obj;
 	if (Array.isArray(obj)) {
-		const filtered = obj.filter((x) => x !== undefined).map((x) => compactUndefined(x, depthFlag, depth + 1));
+		const filtered = obj
+			.filter((x) => x !== undefined)
+			.map((x) => compactUndefined(x, depthFlag, keepKeys, depth + 1));
 		return filtered as unknown as T;
 	}
 	if (obj !== null && typeof obj === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
 			if (v === undefined) continue;
-			if (DANGEROUS_KEYS.has(k)) continue;
-			out[k] = compactUndefined(v, depthFlag, depth + 1);
+			setKey(out, k, compactUndefined(v, depthFlag, keepKeys, depth + 1), keepKeys);
 		}
 		return out as unknown as T;
 	}
@@ -349,6 +363,18 @@ export interface SfePreprocessResult<T> {
  * fields to match.
  */
 export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions = {}): Promise<SfePreprocessResult<T>> {
+	return sfePreprocessFor(value, options, false);
+}
+
+/**
+ * sfePreprocess for a copy only read for its strings (`stringsOnly`): `__proto__`, `constructor`
+ * and `prototype` fields stay as own properties, and values a string walk can't read by reference.
+ */
+export async function sfePreprocessFor<T>(
+	value: T,
+	options: SfePreprocessOptions,
+	stringsOnly: boolean,
+): Promise<SfePreprocessResult<T>> {
 	// Bare primitives have no fields to classify — pass through unchanged.
 	// SFE operates at the field level; there's no meaningful preprocessing
 	// for a standalone string/number/boolean/null/undefined.
@@ -364,7 +390,8 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	const threshold = options.threshold ?? 0.5;
 
 	const depthFlag = { hit: false };
-	const fields = extractFields(value, depthFlag);
+	const keepKeys = stringsOnly;
+	const fields = extractFields(value, depthFlag, keepKeys ? isUnreadable : undefined);
 	const candidates = fields.filter((f) => f.valueType === "string" || f.valueType === "null");
 	if (candidates.length === 0) {
 		return { filtered: value, dropped: [], truncatedAtDepth: depthFlag.hit || undefined };
@@ -401,6 +428,6 @@ export async function sfePreprocess<T>(value: T, options: SfePreprocessOptions =
 	// each element-free path once, if any of its leaves was dropped.
 	const dropped = Array.from(dropPaths).sort();
 
-	const filtered = compactUndefined(filterDrops(value, drops, depthFlag), depthFlag);
+	const filtered = compactUndefined(filterDrops(value, drops, depthFlag, keepKeys), depthFlag, keepKeys);
 	return { filtered, dropped, truncatedAtDepth: depthFlag.hit || undefined };
 }

@@ -228,6 +228,20 @@ const ALL_INVISIBLE_RE = /[\u00AD\u180E\u200B-\u200F\u2060-\u2064\uFEFF\uFE00-\u
 const LINK_RE =
 	/((?<![A-Za-z0-9+.-])(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|www\.)[^\s"'<>]+|(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)/;
 
+// Unicode tag characters (U+E0020–U+E007E) mirror printable ASCII and render as nothing, so they
+// are read as the ASCII they encode. Other tags and the supplementary variation selectors carry
+// no text and are removed.
+const TAG_TEXT_RE = /[\u{E0020}-\u{E007E}]/gu;
+// biome-ignore lint/suspicious/noMisleadingCharacterClass: variation selectors are matched alone, on purpose
+const TAG_OTHER_RE = /[\u{E0000}-\u{E001F}\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
+function decodeTagCharacters(text: string): string {
+	if (!text.includes("\uDB40")) return text;
+	return text
+		.replace(TAG_TEXT_RE, (c) => String.fromCharCode((c.codePointAt(0) ?? 0xe0000) - 0xe0000))
+		.replace(TAG_OTHER_RE, "");
+}
+
 export interface DetectionOptions {
 	/** The other reading of ambiguous text, for Tier 1: invisible characters as spaces, leet reversed in ID-like tokens too. */
 	alternate?: boolean;
@@ -247,7 +261,7 @@ export function normalizeForDetection(
 	{ alternate = false, keepLinks = false, leetGate }: DetectionOptions = {},
 ): string {
 	if (!text) return text;
-	text = text.replace(CONTROL_RE, " ");
+	text = decodeTagCharacters(text).replace(CONTROL_RE, " ");
 	text = alternate ? text.replace(ALL_INVISIBLE_RE, " ") : text.replace(INVISIBLE_RE, "");
 	text = foldConfusables(normalizeUnicode(stripCombiningMarks(text.normalize("NFD"))));
 	text = keepLinks
