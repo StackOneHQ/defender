@@ -10,7 +10,7 @@
 
 import type { Tier2Classifier } from "../classifiers/tier2-classifier";
 import { MAX_TRAVERSAL_DEPTH } from "../config";
-import { stripRoleMarkers } from "../sanitizers/role-stripper";
+import { containsRoleMarkers, stripRoleMarkers } from "../sanitizers/role-stripper";
 import type { DataBoundary } from "../types";
 import { stripBoundaryPatterns, wrapWithBoundary } from "../utils/boundary";
 
@@ -36,23 +36,31 @@ async function cleanField(raw: string, tier2: Tier2Classifier, opts: SentenceCle
 	// rebuilt join can differ from the original and report a spurious change).
 	if (!sentences.some((_, i) => isHighRisk(i))) return raw;
 	// Collapse each contiguous high-risk run into one marker, keeping surviving
-	// sentences in place. All-high field → just the marker.
-	const parts: string[] = [];
+	// sentences in place, with the whitespace that stood between them: a list, a table
+	// or indented code stays readable. All-high field → just the marker.
+	let cleaned = "";
 	let inRun = false;
+	let end = 0;
 	sentences.forEach((sentence, i) => {
-		if (isHighRisk(i)) {
-			if (!inRun) parts.push(CONTENT_SANITISED_MARKER);
-			inRun = true;
-			return;
-		}
-		// Strip role markers from survivors as defense-in-depth against a sub-threshold marker.
-		parts.push(stripRoleMarkers(sentence).trim());
-		inRun = false;
+		const start = raw.indexOf(sentence, end);
+		const gap = start < 0 ? "" : raw.slice(end, start);
+		if (start >= 0) end = start + sentence.length;
+		const highRisk = isHighRisk(i);
+		if (highRisk && inRun) return;
+		inRun = highRisk;
+		const part = highRisk ? CONTENT_SANITISED_MARKER : cleanSurvivor(sentence);
+		if (part.length === 0) return;
+		// Only whitespace is carried over, so text the splitter dropped can't come back.
+		if (cleaned.length > 0) cleaned += /^\s+$/.test(gap) ? gap : " ";
+		cleaned += part;
 	});
-	return parts
-		.filter((p) => p.length > 0)
-		.join(" ")
-		.trim();
+	return cleaned;
+}
+
+/** Strip role markers from a survivor as defense-in-depth against a sub-threshold marker. */
+function cleanSurvivor(sentence: string): string {
+	// stripRoleMarkers also collapses whitespace, so leave a sentence without markers alone.
+	return containsRoleMarkers(sentence) ? stripRoleMarkers(sentence).trim() : sentence;
 }
 
 export interface CleanResult {
