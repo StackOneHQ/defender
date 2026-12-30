@@ -15,7 +15,7 @@ minimumReleaseAgeExclude:
 overrides:
   sharp: 0.35.5
   # onnxruntime-node 1.21 asks for tar ^7 but uses it only in its install script, which allowBuilds turns off.
-  tar: 8.0.2
+  tar: 8.1.12
 
 # Build-script policy (formerly "pnpm.onlyBuiltDependencies").
 # pnpm 11 requires an EXPLICIT allow/deny per package with install scripts,
