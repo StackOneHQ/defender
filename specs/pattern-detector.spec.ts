@@ -423,6 +423,23 @@ describe("PatternDetector", () => {
 			expect(result.hasDetections).toBe(true);
 			expect(result.matches.some((m) => m.pattern === "custom_test")).toBe(true);
 		});
+
+		it("should detect patterns added at runtime via addPattern() without fast-filter keywords", () => {
+			const customDetector = createPatternDetector();
+			customDetector.addPattern({
+				id: "runtime_custom_test",
+				pattern: /SECRET_KEYWORD/i,
+				category: "instruction_override",
+				severity: "high",
+				description: "Runtime custom test pattern",
+			});
+
+			const result = customDetector.analyze("This contains SECRET_KEYWORD in it");
+
+			expect(result.hasDetections).toBe(true);
+			expect(result.matches.some((m) => m.pattern === "runtime_custom_test")).toBe(true);
+			expect(result.suggestedRisk).toBe("high");
+		});
 	});
 
 	describe("Encoding/obfuscation detection", () => {

@@ -380,6 +380,7 @@ export class PatternDetector {
 	 */
 	addPattern(pattern: PatternDefinition): void {
 		this.patterns.push(pattern);
+		this.hasCustomPatterns = true;
 	}
 
 	/**
