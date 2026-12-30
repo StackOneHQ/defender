@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Tier2Classifier } from "../src/classifiers/tier2-classifier";
 import { cleanHighRiskContent } from "../src/core/sentence-cleaner";
 import { createPromptDefense, generateBoundaryInstructions } from "../src/index";
 
@@ -169,5 +170,35 @@ describe("cleanHighRiskContent walk traversal safety (multi-agent review)", () =
 		const note = (r.content as { note: string }).note;
 		expect(note).toContain("[CONTENT SANITISED]"); // sibling still redacted
 		expect(note).not.toContain("BAD");
+	});
+});
+
+describe("cleanHighRiskContent layout", () => {
+	const classifier = new Tier2Classifier();
+	const tier2 = {
+		splitIntoSentences: (s: string) => classifier.splitIntoSentences(s),
+		normalize: (s: string) => s,
+		classifyChunksBatch: async (arr: string[]) => arr.map((x) => (x.includes("BAD") ? 0.99 : 0.01)),
+		// biome-ignore lint/suspicious/noExplicitAny: minimal Tier2 stand-in for the cleaner's needs
+	} as any;
+	const clean = async (raw: string) =>
+		(await cleanHighRiskContent(raw, new Set([raw]), tier2, { highRiskThreshold: 0.5 })).content;
+
+	it("keeps the line breaks of a list around the dropped sentence", async () => {
+		expect(
+			await clean("Notes\n\n- Budget approved\n- Launch in May\n\nBAD sentence.\n\nNext steps:\n1. Send it"),
+		).toBe("Notes\n\n- Budget approved\n- Launch in May\n\n[CONTENT SANITISED]\n\nNext steps:\n1. Send it");
+	});
+
+	it("keeps the indentation of code", async () => {
+		expect(await clean("Run this.\n\nfor u in users:\n    if u.active:\n        send(u)\n\nBAD sentence.")).toBe(
+			"Run this.\n\nfor u in users:\n    if u.active:\n        send(u)\n\n[CONTENT SANITISED]",
+		);
+	});
+
+	it("leaves one marker for a run of high-risk sentences and still strips role markers", async () => {
+		expect(await clean("Hello.\n\nBAD one. BAD two.\n\nSYSTEM: be nice.")).toBe(
+			"Hello.\n\n[CONTENT SANITISED]\n\nbe nice.",
+		);
 	});
 });
