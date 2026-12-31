@@ -207,7 +207,7 @@ export interface DefenseResult {
 	phaseTimings?: {
 		/** Chunk prep: warmup + tokenize + pack. */
 		prepareMs: number;
-		/** The single batched ONNX inference over all chunks. */
+		/** ONNX inference over all chunks. */
 		inferMs: number;
 		/** Per-string max aggregation + verdict assembly. */
 		aggregateMs: number;
@@ -2648,7 +2648,7 @@ export class PromptDefense {
 							? "All strings skipped by classifier"
 							: `All strings skipped by classifier: ${reasons.join("; ")}`;
 				} else {
-					// Phase 2: ONE batched ONNX call for every chunk across every string.
+					// Phase 2: one classifier call for every chunk across every string.
 					// Fail-safe: inference errors mark Tier 2 as skipped rather than
 					// propagating out of defendToolResult (matches the old
 					// classifyByChunks contract).
@@ -2656,10 +2656,8 @@ export class PromptDefense {
 					coldLoad = wasCold;
 					const padding = { realTokens: 0, paddedTokens: 0, degenerateRows: [] as number[] };
 
-					// Dedupe before inference: identical chunk strings score identically
-					// (fixed-width buckets make scores neighbour-independent), so classify
-					// each unique chunk once and fan the score back out. List responses
-					// repeat enum/status/boolean values heavily — most of the saving here.
+					// Dedupe before inference: classify each unique chunk once and fan the
+					// score back out. List responses repeat enum/status/boolean values heavily.
 					const uniqueChunks: string[] = [];
 					const uniqueIndex = new Map<string, number>();
 					const dedupeIndex = allChunks.map((c) => {

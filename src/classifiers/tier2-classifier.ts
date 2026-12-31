@@ -174,6 +174,12 @@ export interface Tier2ClassifierConfig {
 	 * each different value loads the model and tokenizer again (memory and load time).
 	 */
 	onnxThreads?: number;
+	/**
+	 * Score strings in padded batches (default: true). `false` scores each string alone and unpadded:
+	 * faster with `onnxThreads: 1` when most strings are short, slower with several threads. Scores shift,
+	 * so a verdict near a threshold can change either way: compare verdicts on your own data first.
+	 */
+	batching?: boolean;
 }
 
 /**
@@ -399,6 +405,7 @@ export class Tier2Classifier {
 			this.config.temperatureT,
 			this.config.degeneracyMaxTokenShare,
 			this.config.onnxThreads,
+			this.config.batching,
 		);
 	}
 
@@ -833,9 +840,8 @@ export class Tier2Classifier {
 	}
 
 	/**
-	 * Classify an arbitrary batch of already-prepared chunks in a SINGLE
-	 * ONNX call. Used by the per-string batching path in `defendToolResult`
-	 * to amortise per-call thread-spin-up over many chunks.
+	 * Classify already-prepared chunks together: in padded batches, or one at a
+	 * time with `batching: false`. Used by the per-string path in `defendToolResult`.
 	 */
 	async classifyChunksBatch(chunks: string[], stats?: BatchTokenStats): Promise<number[]> {
 		if (chunks.length === 0) return [];

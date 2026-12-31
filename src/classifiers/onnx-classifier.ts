@@ -183,7 +183,13 @@ export class OnnxClassifier {
 	 */
 	private static readonly DEGENERACY_MAX_DISTINCT_TOKENS = 4;
 
-	constructor(modelPath?: string, temperatureT?: number, degeneracyMaxTokenShare?: number, onnxThreads?: number) {
+	constructor(
+		modelPath?: string,
+		temperatureT?: number,
+		degeneracyMaxTokenShare?: number,
+		onnxThreads?: number,
+		private batching = true,
+	) {
 		this.modelPath = modelPath ?? getDefaultModelPath();
 		if (onnxThreads !== undefined) {
 			if (!Number.isInteger(onnxThreads) || onnxThreads < 1) {
@@ -474,8 +480,8 @@ export class OnnxClassifier {
 
 	/**
 	 * Fixed pad widths (ascending) for Tier 2 batching. A string is padded to the
-	 * smallest bucket >= its token length, so its padded length — and thus its
-	 * quantized score — is a function of the string alone, not its batch peers.
+	 * smallest bucket >= its token length, so its padding, which shifts the quantized
+	 * score, depends on the string alone. Not used when `batching` is off.
 	 */
 	private static readonly PAD_BUCKETS = [32, 64, 128, 256];
 
@@ -511,30 +517,31 @@ export class OnnxClassifier {
 		// within each bucket and pad every row to the BUCKET width (not the batch
 		// max). This bounds padding waste — a lone long string no longer inflates a
 		// batch of short ones — and, unlike a plain length sort, makes a string's
-		// padded length (hence its quantized score) depend only on itself, never on
-		// its batch neighbours. Per-string verdicts become deterministic across
-		// payloads. Results scatter back to input order below.
+		// padded length depend only on itself. Results scatter back to input order below.
+		//
+		// With `batching` off, each string runs alone and unpadded, and gets the same
+		// score as from `classifyPair()`.
+		const alone = this.batching === false;
+		const maxRows = alone ? 1 : OnnxClassifier.MAX_BATCH_CHUNK;
 		const tokenized = texts.map((t) => this.tokenize(t));
 		const buckets = new Map<number, number[]>();
 		const lastBucket = OnnxClassifier.PAD_BUCKETS[OnnxClassifier.PAD_BUCKETS.length - 1];
 		for (let i = 0; i < tokenized.length; i++) {
 			const len = tokenized[i].inputIds.length;
-			const width = OnnxClassifier.PAD_BUCKETS.find((b) => len <= b) ?? lastBucket;
+			const width = alone ? len : (OnnxClassifier.PAD_BUCKETS.find((b) => len <= b) ?? lastBucket);
 			const group = buckets.get(width);
 			if (group) group.push(i);
 			else buckets.set(width, [i]);
 		}
 
 		const pairs = new Array<{ main: number; aux: number | null }>(texts.length);
-		for (const width of OnnxClassifier.PAD_BUCKETS) {
-			const bucketIdxs = buckets.get(width);
-			if (!bucketIdxs) continue;
-			for (let offset = 0; offset < bucketIdxs.length; offset += OnnxClassifier.MAX_BATCH_CHUNK) {
-				const idxs = bucketIdxs.slice(offset, offset + OnnxClassifier.MAX_BATCH_CHUNK);
+		for (const [width, bucketIdxs] of buckets) {
+			for (let offset = 0; offset < bucketIdxs.length; offset += maxRows) {
+				const idxs = bucketIdxs.slice(offset, offset + maxRows);
 				const chunk = idxs.map((i) => tokenized[i]);
 				if (stats) {
-					// Every row in the bucket pads to the bucket width; realTokens is
-					// the useful work, paddedTokens is what ONNX actually ran.
+					// Every row pads to the bucket width; realTokens is the useful
+					// work, paddedTokens is what ONNX actually ran.
 					stats.paddedTokens += chunk.length * width;
 					for (const t of chunk) stats.realTokens += t.inputIds.length;
 				}
