@@ -16,7 +16,7 @@ const defense = createPromptDefense({
   annotateBoundary: false,      // Wrap sanitized strings in [UD-{id}]...[/UD-{id}] tags (default: false)
   sanitizeContent: true,        // Enable sentence cleaning (default: true); boundary annotation is separate
   defaultRiskLevel: 'low',      // Base risk before escalation (default: 'low')
-  tier2Config: {},              // Tier 2 overrides (default: the model's calibration, single-head); e.g. { multihead: { mainThreshold: 0.77, auxThreshold: 0.325 } } turns on multi-head; { levels: { low, medium, high } } (three such presets, nested) adds `flaggedAt` to each result without changing the verdict; { onnxThreads: 1 } limits each Tier 2 session to one ONNX Runtime thread (default: one per core), which helps when several processes share a machine but slows a single call on an idle one; with 1, strings are also scored one at a time, without padding
+  tier2Config: {},              // Tier 2 overrides (default: the model's calibration, single-head); e.g. { multihead: { mainThreshold: 0.77, auxThreshold: 0.325 } } turns on multi-head; { levels: { low, medium, high } } (three such presets, nested) adds `flaggedAt` to each result without changing the verdict; { onnxThreads: 1 } limits each Tier 2 session to one ONNX Runtime thread (default: one per core), which helps when several processes share a machine but slows a single call on an idle one; with 1, strings are also scored one at a time, without padding, so scores can differ slightly from the default
 
   // Tier 3: opt-in LLM classification. See the optional LLM review reference for full semantics.
   enableTier3: false,           // (default: false)
