@@ -176,8 +176,8 @@ export interface Tier2ClassifierConfig {
 	onnxThreads?: number;
 	/**
 	 * Score strings in padded batches (default: true). `false` scores each string alone and unpadded:
-	 * faster with `onnxThreads: 1` when most strings are short, slower with several threads. Scores move
-	 * slightly, so compare verdicts on your own data before turning it off.
+	 * faster with `onnxThreads: 1` when most strings are short, slower with several threads. Scores shift,
+	 * so a verdict near a threshold can change either way: compare verdicts on your own data first.
 	 */
 	batching?: boolean;
 }
