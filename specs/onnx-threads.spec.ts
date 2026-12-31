@@ -61,6 +61,7 @@ describe("#OnnxClassifier onnxThreads session options", () => {
 		]);
 		expect(await runs({ onnxThreads: 1 })).toEqual([[4, 32]]);
 		expect(await runs({})).toEqual([[4, 32]]);
+		expect(await runs({ batching: null as unknown as boolean })).toEqual([[4, 32]]);
 	});
 
 	it("names a string value in the error", () => {

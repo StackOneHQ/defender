@@ -521,13 +521,14 @@ export class OnnxClassifier {
 		//
 		// With `batching` off, each string runs alone and unpadded, and gets the same
 		// score as from `classifyPair()`.
-		const maxRows = this.batching ? OnnxClassifier.MAX_BATCH_CHUNK : 1;
+		const alone = this.batching === false;
+		const maxRows = alone ? 1 : OnnxClassifier.MAX_BATCH_CHUNK;
 		const tokenized = texts.map((t) => this.tokenize(t));
 		const buckets = new Map<number, number[]>();
 		const lastBucket = OnnxClassifier.PAD_BUCKETS[OnnxClassifier.PAD_BUCKETS.length - 1];
 		for (let i = 0; i < tokenized.length; i++) {
 			const len = tokenized[i].inputIds.length;
-			const width = this.batching ? (OnnxClassifier.PAD_BUCKETS.find((b) => len <= b) ?? lastBucket) : len;
+			const width = alone ? len : (OnnxClassifier.PAD_BUCKETS.find((b) => len <= b) ?? lastBucket);
 			const group = buckets.get(width);
 			if (group) group.push(i);
 			else buckets.set(width, [i]);
