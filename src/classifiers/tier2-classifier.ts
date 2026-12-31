@@ -170,11 +170,16 @@ export interface Tier2ClassifierConfig {
 	/**
 	 * ONNX Runtime threads for Tier 2 inference (default: ONNX Runtime's, one per core). Set 1 when
 	 * several processes share a machine, so they don't compete for every core; a single call on an
-	 * idle machine is then slower. With 1, strings are also scored one at a time, without padding,
-	 * so scores can differ slightly from the default. Instances in one process with the same model and
-	 * value share a session; each different value loads the model and tokenizer again (memory and load time).
+	 * idle machine is then slower. Instances in one process with the same model and value share a session;
+	 * each different value loads the model and tokenizer again (memory and load time).
 	 */
 	onnxThreads?: number;
+	/**
+	 * Score strings in padded batches (default: true). `false` scores each string alone and unpadded:
+	 * faster with `onnxThreads: 1` when most strings are short, slower with several threads. Scores move
+	 * slightly, so compare verdicts on your own data before turning it off.
+	 */
+	batching?: boolean;
 }
 
 /**
@@ -400,6 +405,7 @@ export class Tier2Classifier {
 			this.config.temperatureT,
 			this.config.degeneracyMaxTokenShare,
 			this.config.onnxThreads,
+			this.config.batching,
 		);
 	}
 
@@ -835,7 +841,7 @@ export class Tier2Classifier {
 
 	/**
 	 * Classify already-prepared chunks together: in padded batches, or one at a
-	 * time with `onnxThreads: 1`. Used by the per-string path in `defendToolResult`.
+	 * time with `batching: false`. Used by the per-string path in `defendToolResult`.
 	 */
 	async classifyChunksBatch(chunks: string[], stats?: BatchTokenStats): Promise<number[]> {
 		if (chunks.length === 0) return [];

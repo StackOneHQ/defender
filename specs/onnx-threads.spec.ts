@@ -20,6 +20,7 @@ class Tensor {
 vi.mock("onnxruntime-node", () => ({ InferenceSession: { create }, Tensor }));
 
 const { OnnxClassifier } = await import("../src/classifiers/onnx-classifier");
+const { createTier2Classifier } = await import("../src/classifiers/tier2-classifier");
 const modelPath = resolve(__dirname, "../src/classifiers/models/minilm-multihead-v5");
 
 describe("#OnnxClassifier onnxThreads session options", () => {
@@ -38,28 +39,28 @@ describe("#OnnxClassifier onnxThreads session options", () => {
 		]);
 	});
 
-	it("runs strings one at a time and unpadded on one thread, batched and padded otherwise", async () => {
-		const runs = async (threads?: number) => {
+	it("batches and pads strings by default, and runs them one at a time and unpadded with batching off", async () => {
+		const runs = async (config: { onnxThreads?: number; batching?: boolean }) => {
 			run.mockClear();
-			const classifier = new OnnxClassifier(modelPath, undefined, undefined, threads);
+			const classifier = createTier2Classifier(config);
 			const texts = ["The cat sat.", "ok", "Some dogs ran.", "A cat sat on the mat."];
-			const scores = await classifier.classifyBatch(texts);
+			const scores = await classifier.classifyChunksBatch(texts);
 			const dims = run.mock.calls.map(([feeds]) => feeds.input_ids.dims);
 			const alone: number[] = [];
-			for (const text of texts) alone.push(await classifier.classify(text));
+			for (const text of texts) alone.push(...(await classifier.classifyChunksBatch([text])));
 			expect(new Set(alone).size).toBe(texts.length);
 			expect(scores).toEqual(alone);
 			return dims;
 		};
 		// Token counts include [CLS] and [SEP].
-		expect(await runs(1)).toEqual([
+		expect(await runs({ onnxThreads: 1, batching: false })).toEqual([
 			[1, 6],
 			[1, 6],
 			[1, 3],
 			[1, 9],
 		]);
-		expect(await runs(2)).toEqual([[4, 32]]);
-		expect(await runs()).toEqual([[4, 32]]);
+		expect(await runs({ onnxThreads: 1 })).toEqual([[4, 32]]);
+		expect(await runs({})).toEqual([[4, 32]]);
 	});
 
 	it("names a string value in the error", () => {
