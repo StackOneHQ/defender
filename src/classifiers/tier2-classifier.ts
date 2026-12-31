@@ -834,9 +834,8 @@ export class Tier2Classifier {
 	}
 
 	/**
-	 * Classify an arbitrary batch of already-prepared chunks in a SINGLE
-	 * ONNX call. Used by the per-string batching path in `defendToolResult`
-	 * to amortise per-call thread-spin-up over many chunks.
+	 * Classify already-prepared chunks together: in padded batches, or one at a
+	 * time with `onnxThreads: 1`. Used by the per-string path in `defendToolResult`.
 	 */
 	async classifyChunksBatch(chunks: string[], stats?: BatchTokenStats): Promise<number[]> {
 		if (chunks.length === 0) return [];

@@ -207,7 +207,7 @@ export interface DefenseResult {
 	phaseTimings?: {
 		/** Chunk prep: warmup + tokenize + pack. */
 		prepareMs: number;
-		/** The single batched ONNX inference over all chunks. */
+		/** ONNX inference over all chunks. */
 		inferMs: number;
 		/** Per-string max aggregation + verdict assembly. */
 		aggregateMs: number;
@@ -2648,7 +2648,7 @@ export class PromptDefense {
 							? "All strings skipped by classifier"
 							: `All strings skipped by classifier: ${reasons.join("; ")}`;
 				} else {
-					// Phase 2: ONE batched ONNX call for every chunk across every string.
+					// Phase 2: one classifier call for every chunk across every string.
 					// Fail-safe: inference errors mark Tier 2 as skipped rather than
 					// propagating out of defendToolResult (matches the old
 					// classifyByChunks contract).

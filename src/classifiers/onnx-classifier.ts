@@ -474,8 +474,8 @@ export class OnnxClassifier {
 
 	/**
 	 * Fixed pad widths (ascending) for Tier 2 batching. A string is padded to the
-	 * smallest bucket >= its token length, so its padded length is a function of the
-	 * string alone, not its batch peers.
+	 * smallest bucket >= its token length, so its padding, which shifts the quantized
+	 * score, depends on the string alone. Not used with one thread, which pads nothing.
 	 */
 	private static readonly PAD_BUCKETS = [32, 64, 128, 256];
 
