@@ -513,9 +513,8 @@ export class OnnxClassifier {
 		// batch of short ones — and, unlike a plain length sort, makes a string's
 		// padded length depend only on itself. Results scatter back to input order below.
 		//
-		// On one thread batching gains nothing, so each string runs alone and unpadded:
-		// no [PAD] tokens to compute, and the same score as `classifyPair()`. In a batch,
-		// dynamic quantization takes its ranges from every row, so neighbours shift a score.
+		// On one thread a batch saves nothing, so each string runs alone and unpadded,
+		// and gets the same score as from `classifyPair()`.
 		const alone = this.onnxThreads === 1;
 		const maxRows = alone ? 1 : OnnxClassifier.MAX_BATCH_CHUNK;
 		const tokenized = texts.map((t) => this.tokenize(t));

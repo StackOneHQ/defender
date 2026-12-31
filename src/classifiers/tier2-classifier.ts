@@ -171,8 +171,8 @@ export interface Tier2ClassifierConfig {
 	 * ONNX Runtime threads for Tier 2 inference (default: ONNX Runtime's, one per core). Set 1 when
 	 * several processes share a machine, so they don't compete for every core; a single call on an
 	 * idle machine is then slower. With 1, strings are also scored one at a time, without padding.
-	 * Instances in one process with the same model and value share a session; each different value
-	 * loads the model and tokenizer again (memory and load time).
+	 * Instances in one process with the same model and value share a session;
+	 * each different value loads the model and tokenizer again (memory and load time).
 	 */
 	onnxThreads?: number;
 }
