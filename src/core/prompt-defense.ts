@@ -2656,10 +2656,8 @@ export class PromptDefense {
 					coldLoad = wasCold;
 					const padding = { realTokens: 0, paddedTokens: 0, degenerateRows: [] as number[] };
 
-					// Dedupe before inference: identical chunk strings score identically
-					// (fixed-width buckets make scores neighbour-independent), so classify
-					// each unique chunk once and fan the score back out. List responses
-					// repeat enum/status/boolean values heavily — most of the saving here.
+					// Dedupe before inference: classify each unique chunk once and fan the
+					// score back out. List responses repeat enum/status/boolean values heavily.
 					const uniqueChunks: string[] = [];
 					const uniqueIndex = new Map<string, number>();
 					const dedupeIndex = allChunks.map((c) => {
